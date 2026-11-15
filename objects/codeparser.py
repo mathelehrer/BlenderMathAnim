@@ -309,6 +309,8 @@ class CodeParser(BObject):
             indent = kwargs.pop('indent')
         else:
             indent = 0
+        # writing=False: the letters fade in, without the glowing handwriting strokes
+        writing = kwargs.pop('writing', True)
         if function is None:
             lines = range(0, len(self.objects[class_index]))
             all = True
@@ -364,7 +366,7 @@ class CodeParser(BObject):
             else:
                 t0 = code_display.write_text(self.objects[class_index][line], begin_time=t0,
                                              transition_time=chars[i] * dt,
-                                             indent=indent + indents[line] * 0.15)
+                                             indent=indent + indents[line] * 0.15, writing=writing)
             t0 += 2 / FRAME_RATE  # add two frames at the end of each line
         return begin_time + dt * summe
 

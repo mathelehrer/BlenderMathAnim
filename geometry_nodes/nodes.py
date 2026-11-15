@@ -2100,7 +2100,9 @@ class CylinderMesh(GreenNode):
         else:
             self.links.new(side_segments, self.node.inputs["Side Segments"])
 
-        if isinstance(fill_segments, int):
+        if fill_type == "NONE":
+            pass  # an open tube: there is no "Fill Segments" socket
+        elif isinstance(fill_segments, int):
             self.node.inputs["Fill Segments"].default_value = fill_segments
         else:
             self.links.new(fill_segments, self.node.inputs["Fill Segments"])

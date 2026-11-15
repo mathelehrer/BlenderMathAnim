@@ -725,7 +725,7 @@ class CodeDisplay(Display):
         self.back = not reverse
         return super().turn(flat=flat, begin_time=begin_time, transition_time=transition_time, reverse=reverse)
 
-    def highlight(self, line, lines=1, color="gray_2", emission=0.3, begin_time=0,
+    def highlight(self, line, lines=1, color="gray_2", emission=0.3, alpha=1, span=(-0.98, 0.98), begin_time=0,
                   transition_time=DEFAULT_ANIMATION_TIME / 4):
         """Lay a bar behind ``lines`` lines of the display, starting with ``line``.
 
@@ -733,7 +733,9 @@ class CodeDisplay(Display):
         it to the new line (and stretches it, when ``lines`` changes), so that a
         run of calls follows the execution of the code like a debugger. After
         :meth:`unhighlight` the next call puts the bar on its line before it
-        fades in again. ``color`` and ``emission`` are only read on the first call.
+        fades in again. ``color``, ``emission`` and ``alpha`` (below 1 for a fainter,
+        see-through bar) are only read on the first call. ``span`` is the horizontal extent of
+        the bar, from -1 (left edge of the display) to 1 (right edge).
         After :meth:`turn` the bar lies behind the text on the back; unhighlight
         before turning, a bar that is shown turns over with the display.
 
@@ -756,9 +758,9 @@ class CodeDisplay(Display):
         height = -self.line_spacing.y
         center = self.text_start[0].y + (line + (lines - 1) / 2) * self.line_spacing.y + 0.05 * height
         side = -1 if self.back else 1
-        location = Vector([0, center, side * (0.025 + self.standard_shift[2]) / 2])
+        location = Vector([side * (span[0] + span[1]) / 2, center, side * (0.025 + self.standard_shift[2]) / 2])
         # on the back the bar is mirrored, so that its face, not its culled back, looks at the viewer
-        scale = Vector([0.98, 0.9 * lines * height, side])
+        scale = Vector([(span[1] - span[0]) / 2, 0.9 * lines * height, side])
 
         if self.highlighter is None:
             self.highlighter = Plane(u=[-1, 1], v=[-0.5, 0.5], resolution=0, color=color,
@@ -773,7 +775,7 @@ class CodeDisplay(Display):
             ibpy.insert_keyframe(bar.ref_obj, "scale", start * FRAME_RATE)
             bar.move_to(target_location=location, from_location=location, begin_time=start,
                         transition_time=0, verbose=False)
-            bar.appear(begin_time=begin_time, transition_time=transition_time, silent=True)
+            bar.appear(alpha=alpha, begin_time=begin_time, transition_time=transition_time, silent=True)
         else:
             old_location, old_scale = self.highlighted
             bar.move_to(target_location=location, from_location=old_location, begin_time=begin_time,

@@ -118,7 +118,7 @@ def create_star_glow_composition():
     return glare
 
 
-def create_glow_composition(threshold=1,type='BLOOM',size=4,**kwargs):
+def create_glow_composition(threshold=1,type='BLOOM',strength=1, size=4,**kwargs):
     """
     create after render image processing
     :return:
@@ -160,6 +160,7 @@ def create_glow_composition(threshold=1,type='BLOOM',size=4,**kwargs):
         glare.inputs["Type"].default_value=de_capitalize(type)
         glare.inputs["Quality"].default_value="High"
         glare.inputs["Size"].default_value=size
+        glare.inputs["Strength"].default_value=strength
         if not transparent:
             set_alpha.inputs["Type"].default_value="Replace Alpha"
         tint = get_from_kwargs(kwargs,"tint",Vector([1,1,1,1]))

@@ -5669,6 +5669,257 @@ def make_wood_material():
     links.new(coords.outputs['Generated'], mapping.inputs['Vector'])
 
 
+def plain_material(name="plain", color=(0.02, 0.02, 0.025, 1), roughness=1.0, specular=0.0):
+    """A plain, by default matt and non-reflecting material of one colour (RGBA, linear).
+
+    Example, a dark card that shows no highlights: ``plain_material("Card", (0.01, 0.012, 0.02, 1))``
+    """
+    material = bpy.data.materials.new(name=name)
+    material.use_nodes = True
+    bsdf = material.node_tree.nodes['Principled BSDF']
+    bsdf.inputs['Base Color'].default_value = color
+    bsdf.inputs['Roughness'].default_value = roughness
+    bsdf.inputs['Specular IOR Level'].default_value = specular
+    return material
+
+
+def pattern_coordinates(nodes, coordinate_attribute):
+    """The vector a procedural pattern is evaluated at: a stored attribute, or the object coordinates.
+
+    Geometry that moves inside a geometry-node tree (instances, doors, sliding pieces)
+    should carry its own coordinates as an attribute, so that the pattern moves with it.
+    """
+    if coordinate_attribute:
+        attribute = nodes.new(type='ShaderNodeAttribute')
+        attribute.attribute_type = 'GEOMETRY'
+        attribute.attribute_name = coordinate_attribute
+        return attribute.outputs['Vector']
+    return nodes.new(type='ShaderNodeTexCoord').outputs['Object']
+
+
+def veined_marble_material(name="veined_marble", base_color=(0.92, 0.91, 0.88, 1), cloud_color=(0.80, 0.80, 0.79, 1),
+                           vein_color=(0.25, 0.26, 0.28, 1), scale=1.0, vein_width=0.025, distortion=1.2,
+                           roughness=0.12, coat=0.6, bump=0.03, coordinate_attribute=None,
+                           tint_attribute=None, tint_color=(0.9, 0.04, 0.2, 1), emission=0.0, seed=0.0):
+    r"""A polished marble: a cloudy ground crossed by thin, wandering veins.
+
+    The veins form an irregular, branching network: the zero lines of a noise field
+    (where ``|noise - 1/2|`` is small), drawn on coordinates warped by a coarser noise;
+    a second, finer and fainter network lies over the first. Another noise clouds the ground between ``base_color`` and
+    ``cloud_color``. The veins also dent the surface a little (``bump``) and a
+    clear coat gives the polish.
+
+    :param scale: of the pattern; the veins enclose patches of about ``1 / scale`` units.
+    :param vein_width: thickness of the main veins, as a band of the noise value (0.01 ... 0.05).
+    :param distortion: how far the veins wander and kink (0 ... 3).
+    :param coordinate_attribute: name of a vector attribute to evaluate the pattern at
+        (see :func:`pattern_coordinates`); object coordinates when ``None``.
+    :param tint_attribute: optional float attribute 0 ... 1 that blends the marble
+        into ``tint_color`` (e.g. a highlight for a selected piece).
+    :param emission: emission strength of the (tinted) colour.
+    :param seed: shifts the pattern, so that two materials with the same parameters differ.
+
+    Example, a black marble with white veins for an object of size ~2::
+
+        veined_marble_material("nero", base_color=(0.02, 0.02, 0.025, 1),
+                               cloud_color=(0.05, 0.05, 0.06, 1), vein_color=(0.8, 0.8, 0.8, 1), scale=0.5)
+    """
+    material = bpy.data.materials.new(name=name)
+    material.use_nodes = True
+    nodes = material.node_tree.nodes
+    links = material.node_tree.links
+    bsdf = nodes['Principled BSDF']
+    bsdf.inputs['Roughness'].default_value = roughness
+    bsdf.inputs['Coat Weight'].default_value = coat
+    bsdf.inputs['Coat Roughness'].default_value = 0.05
+
+    mapping = nodes.new(type='ShaderNodeMapping')
+    mapping.inputs['Location'].default_value = [seed * 3.17, seed * 1.71, seed * 2.33]
+    mapping.inputs['Scale'].default_value = [scale] * 3
+    links.new(pattern_coordinates(nodes, coordinate_attribute), mapping.inputs['Vector'])
+
+    # two networks of veins, a main one and a finer, fainter one: each the zero line of a
+    # noise field (|noise - 1/2| small), drawn on coordinates that a coarse noise has warped
+    masks = []
+    for layer, (density, width, strength) in enumerate(((1.0, vein_width, 1.0), (2.7, 0.5 * vein_width, 0.55))):
+        warp = nodes.new(type='ShaderNodeTexNoise')
+        warp.inputs['Scale'].default_value = 0.7 * density
+        warp.inputs['Detail'].default_value = 3
+        warp.noise_dimensions = '4D'  # before 'W', which only exists in 4D
+        warp.inputs['W'].default_value = seed + 7.3 * layer
+        links.new(mapping.outputs['Vector'], warp.inputs['Vector'])
+        warped = nodes.new(type='ShaderNodeVectorMath')
+        warped.operation = 'MULTIPLY_ADD'
+        warped.inputs[1].default_value = [distortion / density] * 3
+        links.new(warp.outputs['Color'], warped.inputs[0])
+        links.new(mapping.outputs['Vector'], warped.inputs[2])
+        field = nodes.new(type='ShaderNodeTexNoise')
+        field.inputs['Scale'].default_value = 1.1 * density
+        field.inputs['Detail'].default_value = 7
+        field.inputs['Roughness'].default_value = 0.55
+        links.new(warped.outputs['Vector'], field.inputs['Vector'])
+        ridge = nodes.new(type='ShaderNodeMath')
+        ridge.operation = 'SUBTRACT'
+        ridge.inputs[1].default_value = 0.5
+        links.new(field.outputs['Fac'], ridge.inputs[0])
+        ridge_abs = nodes.new(type='ShaderNodeMath')
+        ridge_abs.operation = 'ABSOLUTE'
+        links.new(ridge.outputs['Value'], ridge_abs.inputs[0])
+        mask = nodes.new(type='ShaderNodeValToRGB')  # 0 (or 1 - strength) on a vein, 1 between the veins
+        mask.color_ramp.elements[0].position = 0.0
+        mask.color_ramp.elements[0].color = [1 - strength] * 3 + [1]
+        mask.color_ramp.elements[1].position = max(1e-3, width)
+        mask.color_ramp.elements[1].color = [1, 1, 1, 1]
+        links.new(ridge_abs.outputs['Value'], mask.inputs['Fac'])
+        masks.append(mask.outputs['Color'])
+    vein_ramp = nodes.new(type='ShaderNodeMix')
+    vein_ramp.data_type = 'RGBA'
+    vein_ramp.blend_type = 'MULTIPLY'
+    vein_ramp.inputs['Factor'].default_value = 1
+    links.new(masks[0], vein_ramp.inputs['A'])
+    links.new(masks[1], vein_ramp.inputs['B'])
+
+    clouds = nodes.new(type='ShaderNodeTexNoise')
+    clouds.inputs['Scale'].default_value = 2.5
+    clouds.inputs['Detail'].default_value = 6
+    clouds.inputs['Roughness'].default_value = 0.55
+    links.new(mapping.outputs['Vector'], clouds.inputs['Vector'])
+    cloud_ramp = nodes.new(type='ShaderNodeValToRGB')
+    cloud_ramp.color_ramp.elements[0].position = 0.35
+    cloud_ramp.color_ramp.elements[0].color = cloud_color
+    cloud_ramp.color_ramp.elements[1].position = 0.65
+    cloud_ramp.color_ramp.elements[1].color = base_color
+    links.new(clouds.outputs['Fac'], cloud_ramp.inputs['Fac'])
+
+    stone = nodes.new(type='ShaderNodeMix')
+    stone.data_type = 'RGBA'
+    stone.inputs['A'].default_value = vein_color
+    links.new(vein_ramp.outputs['Result'], stone.inputs['Factor'])
+    links.new(cloud_ramp.outputs['Color'], stone.inputs['B'])
+    color = stone.outputs['Result']
+
+    if tint_attribute:
+        amount = nodes.new(type='ShaderNodeAttribute')
+        amount.attribute_type = 'GEOMETRY'
+        amount.attribute_name = tint_attribute
+        tint = nodes.new(type='ShaderNodeMix')
+        tint.data_type = 'RGBA'
+        tint.blend_type = 'MULTIPLY'
+        tint.inputs['B'].default_value = tint_color
+        links.new(amount.outputs['Fac'], tint.inputs['Factor'])
+        links.new(color, tint.inputs['A'])
+        color = tint.outputs['Result']
+
+    links.new(color, bsdf.inputs['Base Color'])
+    if emission > 0:
+        links.new(color, bsdf.inputs[EMISSION])
+        bsdf.inputs['Emission Strength'].default_value = emission
+
+    dent = nodes.new(type='ShaderNodeBump')
+    dent.inputs['Strength'].default_value = bump
+    links.new(vein_ramp.outputs['Result'], dent.inputs['Height'])
+    links.new(dent.outputs['Normal'], bsdf.inputs['Normal'])
+    return material
+
+
+def grain_wood_material(name="grain_wood", light_color=(0.50, 0.24, 0.09, 1), dark_color=(0.20, 0.075, 0.025, 1),
+                        scale=1.0, stretch=8.0, roughness=0.35, coat=0.5, bump=0.04,
+                        coordinate_attribute=None, tint_attribute=None, tint_color=(0.9, 0.04, 0.2, 1),
+                        tint_strength=0.85, seed=0.0):
+    r"""Varnished wood, its grain running along the x axis of the pattern coordinates.
+
+    Wavy growth bands alternate between ``light_color`` and ``dark_color``; fine
+    fibres, a noise stretched ``stretch`` times along x, darken and roughen the
+    surface. A clear coat gives the varnish.
+
+    :param scale: about ``3 * scale`` bands per unit across the grain.
+    :param coordinate_attribute: name of a vector attribute to evaluate the pattern at; store
+        it with the long side of every board along x, so that the grain follows the board.
+        Object coordinates when ``None``.
+    :param tint_attribute: optional float attribute 0 ... 1 that blends the wood into
+        ``tint_color``, up to ``tint_strength`` (e.g. a highlight for a piece in the wrong place).
+    :param seed: shifts the pattern.
+
+    Example, a dark walnut::
+
+        grain_wood_material("walnut", light_color=(0.18, 0.09, 0.04, 1), dark_color=(0.06, 0.03, 0.01, 1))
+    """
+    material = bpy.data.materials.new(name=name)
+    material.use_nodes = True
+    nodes = material.node_tree.nodes
+    links = material.node_tree.links
+    bsdf = nodes['Principled BSDF']
+    bsdf.inputs['Roughness'].default_value = roughness
+    bsdf.inputs['Coat Weight'].default_value = coat
+    bsdf.inputs['Coat Roughness'].default_value = 0.15
+
+    mapping = nodes.new(type='ShaderNodeMapping')
+    mapping.inputs['Location'].default_value = [seed * 2.91, seed * 1.37, seed * 0.83]
+    mapping.inputs['Scale'].default_value = [scale / stretch, scale, scale]
+    links.new(pattern_coordinates(nodes, coordinate_attribute), mapping.inputs['Vector'])
+
+    bands = nodes.new(type='ShaderNodeTexWave')
+    bands.wave_type = 'RINGS'
+    bands.rings_direction = 'X'
+    bands.wave_profile = 'SAW'
+    bands.inputs['Scale'].default_value = 3
+    bands.inputs['Distortion'].default_value = 4
+    bands.inputs['Detail'].default_value = 3
+    bands.inputs['Detail Scale'].default_value = 0.8
+    links.new(mapping.outputs['Vector'], bands.inputs['Vector'])
+    band_ramp = nodes.new(type='ShaderNodeValToRGB')
+    band_ramp.color_ramp.elements[0].position = 0.2
+    band_ramp.color_ramp.elements[0].color = light_color
+    band_ramp.color_ramp.elements[1].position = 0.95
+    band_ramp.color_ramp.elements[1].color = dark_color
+    links.new(bands.outputs['Fac'], band_ramp.inputs['Fac'])
+
+    fibres_map = nodes.new(type='ShaderNodeMapping')
+    fibres_map.inputs['Scale'].default_value = [1, 60, 60]
+    links.new(mapping.outputs['Vector'], fibres_map.inputs['Vector'])
+    fibres = nodes.new(type='ShaderNodeTexNoise')
+    fibres.inputs['Scale'].default_value = 1
+    fibres.inputs['Detail'].default_value = 4
+    links.new(fibres_map.outputs['Vector'], fibres.inputs['Vector'])
+    fibre_ramp = nodes.new(type='ShaderNodeMapRange')
+    fibre_ramp.inputs['From Min'].default_value = 0.3
+    fibre_ramp.inputs['From Max'].default_value = 0.7
+    fibre_ramp.inputs['To Min'].default_value = 0.75
+    fibre_ramp.inputs['To Max'].default_value = 1.0
+    links.new(fibres.outputs['Fac'], fibre_ramp.inputs['Value'])
+
+    wood = nodes.new(type='ShaderNodeMix')
+    wood.data_type = 'RGBA'
+    wood.blend_type = 'MULTIPLY'
+    wood.inputs['Factor'].default_value = 1
+    links.new(band_ramp.outputs['Color'], wood.inputs['A'])
+    links.new(fibre_ramp.outputs['Result'], wood.inputs['B'])
+    color = wood.outputs['Result']
+
+    if tint_attribute:
+        amount = nodes.new(type='ShaderNodeAttribute')
+        amount.attribute_type = 'GEOMETRY'
+        amount.attribute_name = tint_attribute
+        strength = nodes.new(type='ShaderNodeMath')
+        strength.operation = 'MULTIPLY'
+        strength.inputs[1].default_value = tint_strength
+        links.new(amount.outputs['Fac'], strength.inputs[0])
+        tint = nodes.new(type='ShaderNodeMix')
+        tint.data_type = 'RGBA'
+        tint.inputs['B'].default_value = tint_color
+        links.new(strength.outputs['Value'], tint.inputs['Factor'])
+        links.new(color, tint.inputs['A'])
+        color = tint.outputs['Result']
+
+    links.new(color, bsdf.inputs['Base Color'])
+
+    dent = nodes.new(type='ShaderNodeBump')
+    dent.inputs['Strength'].default_value = bump
+    links.new(fibres.outputs['Fac'], dent.inputs['Height'])
+    links.new(dent.outputs['Normal'], bsdf.inputs['Normal'])
+    return material
+
+
 def make_creature_material(rgb=None, name=None):
     if rgb is None or name is None:
         raise Warning('Need rgb and name to make creature color')

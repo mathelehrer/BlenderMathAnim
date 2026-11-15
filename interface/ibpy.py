@@ -912,6 +912,26 @@ def unhide_frm(bob, frame):
     unhide_frm_rec(bob.ref_obj, frame)
 
 
+def hide_from_render(bob):
+    """Leave this one object out of renders and the viewport for good; its children stay visible.
+
+    For a carrier whose own surface should not show, e.g. the panel of a display whose
+    text alone is wanted::
+
+        ibpy.hide_from_render(display)
+    """
+    obj = get_obj(bob)
+    obj.hide_render = True
+    obj.hide_viewport = True
+    # appear() and friends key the visibility; turn every such key to hidden as well
+    if obj.animation_data and obj.animation_data.action:
+        for fcurve in iter_action_fcurves(obj.animation_data.action):
+            if fcurve.data_path in ("hide_render", "hide_viewport"):
+                for point in fcurve.keyframe_points:
+                    point.co[1] = 1
+                    point.handle_left[1] = point.handle_right[1] = 1
+
+
 def hide_frm(bob, frame):
     hide_frm_rec(bob.ref_obj, frame)
 
@@ -1351,6 +1371,32 @@ def set_camera_lens(lens=50, clip_end=1000):
     cam.data.clip_end = clip_end
 
 
+def add_sound(filepath, begin_time=0, channel=1, name=None):
+    """Put a sound file into the video sequencer, starting at ``begin_time`` (seconds).
+
+    It plays along in the viewport and is muxed into a rendered movie (with an audio
+    codec set); image sequences carry no sound, add the file when editing.
+
+    Example::
+
+        ibpy.add_sound("media/sound/scene.wav", begin_time=0)
+
+    :return: the sound strip.
+    """
+    scene = bpy.context.scene
+    editor = scene.sequence_editor or scene.sequence_editor_create()
+    name = name or os.path.splitext(os.path.basename(filepath))[0]
+    if name in editor.strips:
+        editor.strips.remove(editor.strips[name])
+    return editor.strips.new_sound(name, filepath, channel, int(begin_time * FRAME_RATE) + 1)
+
+
+def set_resolution(width, height):
+    """The size of the rendered image in pixels, e.g. ``set_resolution(1080, 1920)`` for a short."""
+    bpy.context.scene.render.resolution_x = width
+    bpy.context.scene.render.resolution_y = height
+
+
 def camera_zoom(lens=50, begin_time=0, transition_time=DEFAULT_ANIMATION_TIME):
     cam = get_camera()
     frame = int(begin_time * FRAME_RATE)
@@ -1358,6 +1404,33 @@ def camera_zoom(lens=50, begin_time=0, transition_time=DEFAULT_ANIMATION_TIME):
     insert_keyframe(cam.data, 'lens', frame)
     cam.data.lens = lens
     insert_keyframe(cam.data, 'lens', begin_time * FRAME_RATE + np.maximum(1, transition_time * FRAME_RATE))
+    return begin_time + transition_time
+
+
+def set_camera_depth_of_field(focus=None, focus_distance=10, fstop=2.8):
+    """Switch on the depth of field of the camera.
+
+    :param focus: an object (or BObject) the focal plane follows; without it ``focus_distance`` is used.
+    :param focus_distance: distance of the focal plane from the camera, when there is no ``focus``.
+    :param fstop: aperture; small values blur what is off the focal plane more (see :func:`camera_fstop`).
+    """
+    cam = get_camera()
+    cam.data.dof.use_dof = True
+    if focus is not None:
+        cam.data.dof.focus_object = get_obj(focus)
+    else:
+        cam.data.dof.focus_distance = focus_distance
+    cam.data.dof.aperture_fstop = fstop
+
+
+def camera_fstop(fstop=2.8, begin_time=0, transition_time=DEFAULT_ANIMATION_TIME):
+    """Animate the aperture of the camera to ``fstop`` (depth of field must be on,
+    :func:`set_camera_depth_of_field`). Returns the end time."""
+    cam = get_camera()
+    cam.data.dof.keyframe_insert(data_path='aperture_fstop', frame=int(begin_time * FRAME_RATE))
+    cam.data.dof.aperture_fstop = fstop
+    cam.data.dof.keyframe_insert(data_path='aperture_fstop',
+                                 frame=int(begin_time * FRAME_RATE + np.maximum(1, transition_time * FRAME_RATE)))
     return begin_time + transition_time
 
 
@@ -2182,6 +2255,23 @@ def change_emission_to(bob, value, begin_time=0, transition_time=DEFAULT_ANIMATI
             insert_keyframe(strength, 'default_value', frame)  # preserve old value up to the moment of change
             strength.default_value = value
             insert_keyframe(strength, 'default_value', frame + transition_time * FRAME_RATE)
+
+
+def set_principled_inputs(bob, **inputs):
+    """Set inputs of every Principled BSDF in the materials of ``bob``, by socket name.
+
+    Example, a matt, near-black bar that reflects nothing::
+
+        ibpy.set_principled_inputs(bar, **{"Base Color": (0.03, 0.03, 0.03, 1), "Roughness": 1,
+                                           "Specular IOR Level": 0})
+    """
+    obj = get_obj(bob)
+    for slot in obj.material_slots:
+        if slot.material and slot.material.node_tree:
+            for node in slot.material.node_tree.nodes:
+                if node.type == 'BSDF_PRINCIPLED':
+                    for name, value in inputs.items():
+                        node.inputs[name].default_value = value
 
 
 def set_emission_color(bob, color):
@@ -6477,6 +6567,27 @@ def animate_sky_background(**kwargs):
         insert_keyframe(sky, 'altitude', begin_frame)
         sky.altitude = altitude_end
         insert_keyframe(sky, 'altitude', end_frame)
+
+
+def load_font(path):
+    """Load a font file (relative paths start in the library's ``files/fonts``) once; return its name.
+
+    The name is what geometry-node text (``StringToCurves(font=...)``) asks for::
+
+        font = ibpy.load_font("LatinModernMono/lmmono10-regular.otf")  # "Latin Modern Mono 10 Regular"
+    """
+    from utils.constants import FONT_DIR
+    path = path if os.path.isabs(path) else os.path.join(FONT_DIR, path)
+    for font in bpy.data.fonts:
+        if os.path.abspath(bpy.path.abspath(font.filepath)) == os.path.abspath(path):
+            return font.name
+    return bpy.data.fonts.load(path).name
+
+
+def remove_lights():
+    """Delete every light object of the file, e.g. to light a scene by its HDRI alone."""
+    for obj in [obj for obj in bpy.data.objects if obj.type == 'LIGHT']:
+        bpy.data.objects.remove(obj, do_unlink=True)
 
 
 def set_hdri_background(filename='', ext='exr', simple=False, transparent=False, background="background", strength=0.2,
