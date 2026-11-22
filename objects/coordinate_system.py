@@ -485,7 +485,9 @@ class CoordinateSystem(BObject):
         :param transition_times:
         :return:
         """
-        super().appear()
+        # only the container: the axes are its children, and appearing them here as well wrote their labels
+        # twice (at 0 and at begin_times), which left the tic labels hidden
+        super().appear(begin_time=min(begin_times[:len(self.axes)]), transition_time=0, children=False)
         for i, axis in enumerate(self.axes):
             axis.appear(begin_time=begin_times[i], transition_time=transition_times[i])
 

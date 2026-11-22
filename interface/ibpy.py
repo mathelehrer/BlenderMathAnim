@@ -6584,6 +6584,76 @@ def load_font(path):
     return bpy.data.fonts.load(path).name
 
 
+def add_font_text(body, font=None, size=1.0, align_x="LEFT", align_y="BOTTOM_BASELINE", extrude=0.0, name="FontText"):
+    """A plain text object (Blender's text curve) in any font file; returns the object, not yet linked.
+
+    Unlike LaTeX text it can use any font, for instance a heavy sans-serif for a thumbnail. The
+    text lies in the object's x-y plane; ``size`` is the font size (em) in units of that plane.
+    ``font`` is a file below the library's ``files/fonts`` (or an absolute path), None keeps
+    Blender's built-in font. ``align_x`` is LEFT, CENTER or RIGHT, ``align_y`` one of TOP,
+    TOP_BASELINE, CENTER, BOTTOM_BASELINE, BOTTOM: the point of the text at the object's origin.
+    A BObject around it gives the material and the animations::
+
+        obj = ibpy.add_font_text("32", font="arial/ARIBLK.TTF", size=5)
+        number = BObject(obj=obj, name="Number", color="text", location=Vector([-7, 0, -2]),
+                         rotation_euler=[pi / 2, 0, 0])
+        number.appear(begin_time=0, transition_time=0)
+    """
+    curve = bpy.data.curves.new(name, type='FONT')
+    curve.body = body
+    if font is not None:
+        curve.font = bpy.data.fonts[load_font(font)]
+    curve.size = size
+    curve.align_x = align_x
+    curve.align_y = align_y
+    curve.extrude = extrude
+    return bpy.data.objects.new(name, curve)
+
+
+def overlay_image_file(path, overlay, out=None, x=0):
+    """Lay an image file over a rendered image file (alpha over) and save the result as PNG.
+
+    The overlay is scaled to the height of the image and placed with its left edge at pixel
+    column ``x``. Its colours are taken as they are in the file: the overlay is not rendered,
+    so the view transform (Filmic, bloom) never touches it, which keeps a logo or branding
+    strip exactly as designed. ``overlay`` is a file below the library's ``files`` (or an
+    absolute path); ``out`` defaults to ``path``, which is then overwritten::
+
+        ibpy.overlay_image_file("thumbnail0001.png", "raster/number_cruncher_strip_gold.png",
+                                out="thumbnail_branded.png")
+    """
+    from utils.constants import RES_DIR
+    overlay = overlay if os.path.isabs(overlay) else os.path.join(RES_DIR, overlay)
+    base = bpy.data.images.load(path)
+    top = bpy.data.images.load(overlay)
+    width, height = base.size
+    top.scale(max(1, round(top.size[0] * height / top.size[1])), height)
+    picture = np.empty(width * height * 4, np.float32)
+    base.pixels.foreach_get(picture)
+    picture = picture.reshape(height, width, 4)
+    layer = np.empty(top.size[0] * height * 4, np.float32)
+    top.pixels.foreach_get(layer)
+    layer = layer.reshape(height, top.size[0], 4)[:, :max(0, width - x)]
+    # 16-bit and float files load as linear light; the blend and the 8-bit result are sRGB-encoded
+    for image, pixels in ((base, picture), (top, layer)):
+        if image.is_float:
+            rgb = np.clip(pixels[:, :, :3], 0, 1)
+            pixels[:, :, :3] = np.where(rgb <= 0.0031308, 12.92 * rgb,
+                                        1.055 * np.maximum(rgb, 0.0031308) ** (1 / 2.4) - 0.055)
+    alpha = layer[:, :, 3:4]
+    covered = picture[:, x:x + layer.shape[1]]
+    covered[:, :, :3] = alpha * layer[:, :, :3] + (1 - alpha) * covered[:, :, :3]
+    covered[:, :, 3:4] = np.maximum(covered[:, :, 3:4], alpha)
+    result = bpy.data.images.new("OverlayResult", width, height, alpha=True)
+    result.pixels.foreach_set(picture.ravel())
+    result.filepath_raw = out or path
+    result.file_format = 'PNG'
+    result.save()
+    for image in (base, top, result):
+        bpy.data.images.remove(image)
+    return out or path
+
+
 def remove_lights():
     """Delete every light object of the file, e.g. to light a scene by its HDRI alone."""
     for obj in [obj for obj in bpy.data.objects if obj.type == 'LIGHT']:
