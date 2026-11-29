@@ -175,6 +175,10 @@ class Scene(object):
     def save(self,name):
         if not self.is_created:
             self.create()
+        # open the file on the last frame, where everything the scene builds has appeared; construction leaves the
+        # timeline before the first frame (0 or -1), where the render preview shows an empty stage
+        scene = bpy.context.scene
+        scene.frame_set(scene.frame_end)
         ibpy.save(self.__class__.__name__+"_"+name)
 
     def load(self,name):

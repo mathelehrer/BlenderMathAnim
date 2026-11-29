@@ -242,7 +242,9 @@ def mix_texture(**kwargs):
         material2 = get_from_kwargs(kwargs, "material2", "drawing")
         mat2 = get_texture(material2, **kwargs)
         mats = [mat1, mat2]
-        material_name = 'mix_' + material1 + "_" + material2
+        # the inputs may be names or finished materials
+        material_name = "mix_%s_%s" % tuple(m.name if isinstance(m, bpy.types.Material) else m
+                                            for m in (material1, material2))
     else:
         mats = [get_texture(mat, **kwargs) for mat in colors]
         material_name = 'mix_'
@@ -1604,6 +1606,229 @@ def two_sided_material(front=(0.9, 0.62, 0.18, 1), back=(0.32, 0.08, 0.55, 1), n
         mix.inputs[socket].default_value = rgba if rgba is not None else [1, 1, 1, 1]
     links.new(geometry.outputs["Backfacing"], mix.inputs["Factor"])
     links.new(mix.outputs["Result"], bsdf.inputs["Base Color"])
+    return mat
+
+
+def glass_material(name="Glass", color=(1.0, 1.0, 1.0, 1), ior=1.45, roughness=0.0):
+    """
+    real glass for Cycles: a single Glass BSDF, refraction and reflection, nothing mixed in
+
+    Meant for closed solids that should bend the world behind them, e.g. a thin slab as a glass plane
+    under a sky HDRI. ``glass_<color>`` (:func:`make_translucent_material`) mixes a Transparent BSDF into
+    the glass by a Fresnel factor; in Blender 5 Cycles a closed slab with that mix renders almost black,
+    while this plain glass shows the sky through it. There is no alpha control: let the object appear at
+    once, or fade something else.
+
+    :param color: tint of the glass
+    :param ior: index of refraction
+    :param roughness: 0 for clear glass, a little for frosted glass
+    :return: the material
+    """
+    mat = bpy.data.materials.new(name=name)
+    mat.use_nodes = True
+    nodes = mat.node_tree.nodes
+    for node in list(nodes):
+        if node.bl_idname != "ShaderNodeOutputMaterial":
+            nodes.remove(node)
+    glass = nodes.new("ShaderNodeBsdfGlass")
+    glass.inputs["Color"].default_value = color
+    glass.inputs["IOR"].default_value = ior
+    glass.inputs["Roughness"].default_value = roughness
+    glass.location = (-300, 0)
+    mat.node_tree.links.new(glass.outputs["BSDF"], nodes["Material Output"].inputs["Surface"])
+    return mat
+
+
+def glow_material(name="Glow", color=(1.0, 1.0, 1.0, 1), strength=1.5):
+    """A material that only glows: an emission shader of the given colour and strength, e.g. for traced lines
+    whose colour is animated (keyframe ``material.node_tree.nodes["Emission"].inputs["Color"]``).
+
+    Example::
+
+        glow = glow_material("TraceGlow", color=(1, 0.2, 0.2, 1))
+        color = glow.node_tree.nodes["Emission"].inputs["Color"]
+        color.default_value = (0.2, 1, 0.2, 1)
+        color.keyframe_insert(data_path="default_value", frame=60)
+    """
+    mat = bpy.data.materials.new(name=name)
+    mat.use_nodes = True
+    nodes = mat.node_tree.nodes
+    for node in list(nodes):
+        if node.bl_idname != "ShaderNodeOutputMaterial":
+            nodes.remove(node)
+    emission = nodes.new("ShaderNodeEmission")
+    emission.name = "Emission"
+    emission.inputs["Color"].default_value = color
+    emission.inputs["Strength"].default_value = strength
+    mat.node_tree.links.new(emission.outputs["Emission"], nodes["Material Output"].inputs["Surface"])
+    return mat
+
+
+def brick_material(name="Bricks", brick_color=(0.78, 0.66, 0.52, 1), brick_color_2=(0.66, 0.53, 0.40, 1),
+                   mortar_color=(0.86, 0.84, 0.80, 1), brick_width=0.55, row_height=0.19, mortar_size=0.018,
+                   roughness=0.85, bump=0.6, plane="xz", coordinates="world", object_scale=(1, 1, 1)):
+    """A brick wall: bricks in running bond with recessed mortar joints, a grainy stone surface and a colour that
+    varies from brick to brick between ``brick_color`` and ``brick_color_2``.
+
+    By default the pattern runs in world coordinates, so that the bricks keep their size whatever the scale of
+    the wall object is. For a wall that moves or turns, ``coordinates="object"`` fixes the bricks on the object;
+    the object's coordinates are then multiplied by ``object_scale`` (the object's scale), so that the bricks
+    have their size in world units as long as the object keeps that scale.
+
+    :param brick_width: length of a brick, in world units; ``row_height`` the height of a course.
+    :param mortar_size: width of a joint.
+    :param bump: depth of the joints and the grain (0 ... 1).
+    :param plane: the plane of the wall: "xz" (a wall facing the y-axis) or "xy" (a floor), in world or in
+        object coordinates.
+    :param coordinates: "world" or "object".
+    :param object_scale: the object's scale, for ``coordinates="object"``.
+
+    Example, a pale sandstone wall at y = 1::
+
+        wall = Cube(location=Vector([0, 1.05, 0]), scale=[7, 0.05, 9], name="Wall")
+        ibpy.set_material(wall, brick_material())
+    """
+    mat = bpy.data.materials.new(name=name)
+    mat.use_nodes = True
+    nodes = mat.node_tree.nodes
+    links = mat.node_tree.links
+    bsdf = nodes["Principled BSDF"]
+    bsdf.inputs["Roughness"].default_value = roughness
+    if coordinates == "object":
+        texture_coordinates = nodes.new("ShaderNodeTexCoord")
+        scaled = nodes.new("ShaderNodeVectorMath")
+        scaled.operation = "MULTIPLY"
+        scaled.inputs[1].default_value = object_scale
+        links.new(texture_coordinates.outputs["Object"], scaled.inputs[0])
+        position = scaled.outputs["Vector"]
+    else:
+        position = nodes.new("ShaderNodeNewGeometry").outputs["Position"]
+    # the brick texture lays its pattern in its x-y plane: bring the wall's plane there
+    split = nodes.new("ShaderNodeSeparateXYZ")
+    links.new(position, split.inputs["Vector"])
+    plane_vector = nodes.new("ShaderNodeCombineXYZ")
+    second = "Z" if plane == "xz" else "Y"
+    third = "Y" if plane == "xz" else "Z"
+    links.new(split.outputs["X"], plane_vector.inputs["X"])
+    links.new(split.outputs[second], plane_vector.inputs["Y"])
+    links.new(split.outputs[third], plane_vector.inputs["Z"])
+
+    bricks = nodes.new("ShaderNodeTexBrick")
+    bricks.offset = 0.5
+    bricks.inputs["Scale"].default_value = 1.0
+    bricks.inputs["Brick Width"].default_value = brick_width
+    bricks.inputs["Row Height"].default_value = row_height
+    bricks.inputs["Mortar Size"].default_value = mortar_size
+    bricks.inputs["Mortar Smooth"].default_value = 0.15
+    bricks.inputs["Bias"].default_value = 0.0
+    bricks.inputs["Color1"].default_value = brick_color
+    bricks.inputs["Color2"].default_value = brick_color_2
+    bricks.inputs["Mortar"].default_value = mortar_color
+    links.new(plane_vector.outputs["Vector"], bricks.inputs["Vector"])
+
+    # a grainy surface on every brick, a little darker in its pits
+    grain = nodes.new("ShaderNodeTexNoise")
+    grain.inputs["Scale"].default_value = 60
+    grain.inputs["Detail"].default_value = 10
+    links.new(plane_vector.outputs["Vector"], grain.inputs["Vector"])
+    tint = nodes.new("ShaderNodeMix")
+    tint.data_type = "RGBA"
+    tint.blend_type = "MULTIPLY"
+    tint.inputs["Factor"].default_value = 0.25
+    links.new(bricks.outputs["Color"], tint.inputs["A"])
+    links.new(grain.outputs["Color"], tint.inputs["B"])
+    links.new(tint.outputs["Result"], bsdf.inputs["Base Color"])
+
+    # the joints lie deeper than the bricks (Fac is 1 in the mortar), the grain roughens the stone
+    depth = nodes.new("ShaderNodeMath")
+    depth.operation = "MULTIPLY_ADD"
+    links.new(grain.outputs["Fac"], depth.inputs[0])
+    depth.inputs[1].default_value = 0.15
+    invert = nodes.new("ShaderNodeMath")
+    invert.operation = "SUBTRACT"
+    invert.inputs[0].default_value = 1.0
+    links.new(bricks.outputs["Fac"], invert.inputs[1])
+    links.new(invert.outputs["Value"], depth.inputs[2])
+    relief = nodes.new("ShaderNodeBump")
+    relief.inputs["Strength"].default_value = bump
+    relief.inputs["Distance"].default_value = 0.02
+    links.new(depth.outputs["Value"], relief.inputs["Height"])
+    links.new(relief.outputs["Normal"], bsdf.inputs["Normal"])
+    return mat
+
+
+def plaster_material(name="Plaster", color=(0.86, 0.83, 0.78, 1), roughness=0.9, bump=0.25, scale=40.0):
+    """A painted plaster wall: an off-white matt surface with a fine, irregular bump and a faint blotchiness, which
+    shows under grazing light (e.g. a wall lamp) and makes a wall look real.
+
+    :param color: the paint.
+    :param bump: strength of the fine relief (0 ... 1).
+    :param scale: of the relief, in grains per unit.
+
+    Example::
+
+        wall = Cube(location=Vector([0, 1, 0]), scale=[6, 0.04, 8], name="Wall")
+        ibpy.set_material(wall, plaster_material())
+    """
+    mat = bpy.data.materials.new(name=name)
+    mat.use_nodes = True
+    nodes = mat.node_tree.nodes
+    links = mat.node_tree.links
+    bsdf = nodes["Principled BSDF"]
+    bsdf.inputs["Roughness"].default_value = roughness
+    coordinates = nodes.new("ShaderNodeTexCoord")
+    # the fine grain of the plaster
+    grain = nodes.new("ShaderNodeTexNoise")
+    grain.inputs["Scale"].default_value = scale
+    grain.inputs["Detail"].default_value = 12
+    grain.inputs["Roughness"].default_value = 0.65
+    links.new(coordinates.outputs["Object"], grain.inputs["Vector"])
+    relief = nodes.new("ShaderNodeBump")
+    relief.inputs["Strength"].default_value = bump
+    relief.inputs["Distance"].default_value = 0.02
+    links.new(grain.outputs["Fac"], relief.inputs["Height"])
+    links.new(relief.outputs["Normal"], bsdf.inputs["Normal"])
+    # faint blotches of the paint, a few per unit
+    blotches = nodes.new("ShaderNodeTexNoise")
+    blotches.inputs["Scale"].default_value = scale / 20
+    blotches.inputs["Detail"].default_value = 3
+    links.new(coordinates.outputs["Object"], blotches.inputs["Vector"])
+    shade = nodes.new("ShaderNodeMix")
+    shade.data_type = "RGBA"
+    shade.inputs["Factor"].default_value = 0.12
+    shade.inputs["A"].default_value = color
+    links.new(blotches.outputs["Color"], shade.inputs["B"])
+    links.new(shade.outputs["Result"], bsdf.inputs["Base Color"])
+    return mat
+
+
+def fog_material(name="Fog", density=0.1, color=(1.0, 1.0, 1.0, 1), anisotropy=0.3):
+    """A volume of haze without a surface, for a bounded fog (e.g. a box around a room) that makes beams of light
+    visible.
+
+    A bounded fog keeps the rest of space clear: a world volume fills all of space, so a viewport that looks from
+    far away sees only the fog, and Cycles has to march every ray to infinity.
+
+    :param density: scattering per unit length.
+    :param anisotropy: > 0 scatters forwards, so a beam is brighter when seen against the light.
+
+    Example::
+
+        room = Cube(location=Vector([0, 0, 0]), scale=[10, 10, 10], name="Haze")
+        ibpy.set_material(room, fog_material(density=0.08))
+    """
+    mat = bpy.data.materials.new(name=name)
+    mat.use_nodes = True
+    nodes = mat.node_tree.nodes
+    for node in list(nodes):
+        if node.bl_idname != "ShaderNodeOutputMaterial":
+            nodes.remove(node)
+    output = nodes["Material Output"]
+    scatter = nodes.new("ShaderNodeVolumeScatter")
+    scatter.inputs["Color"].default_value = color
+    scatter.inputs["Density"].default_value = density
+    scatter.inputs["Anisotropy"].default_value = anisotropy
+    mat.node_tree.links.new(scatter.outputs["Volume"], output.inputs["Volume"])
     return mat
 
 

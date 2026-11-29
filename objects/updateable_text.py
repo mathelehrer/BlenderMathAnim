@@ -66,7 +66,10 @@ class UpdateableTextWithNumbers(SimpleTexBObject):
             frame = updates[i][1]
             frame_duration = updates[i][1] - updates[i - 1][1]
             target = SimpleTexBObject(self.string_function(*number2string(val)), location=location, **self.kwargs)
+            # the whole text morphs into the whole target (the call of DigitalNumber.update_value)
             self.add_to_morph_chain(target,
+                                    [0, len(self.rendered_objects)], [0, len(target.rendered_objects)],
+                                    [1] * 3, [0] * 3, self.color, self.color,
                                     begin_time=frame / FRAME_RATE,
                                     transition_time=np.minimum(OBJECT_APPEARANCE_TIME, frame_duration / FRAME_RATE))
 

@@ -10,12 +10,15 @@ is expected at
 
 (that is where Scene.save puts it when the scene script is run from the video directory). Sub scenes without a
 blender file are skipped with a warning. Each file is rendered with ``blender -b <file> -a``, so frame range,
-resolution and output directory (/filme/<video>_<scene>/) are the ones stored in the file.
+resolution and output directory (/filme/<video>_<scene>/) are the ones stored in the file, except for the
+resolution percentage, which --percentage (or the interactive question) overrides for this render only; the
+file itself is not changed.
 The next render starts when the previous one has finished.
 
 Usage:
     python perform/render_queue.py                          # interactive
     python perform/render_queue.py elliptic_curves "0-9"    # video and selection given
+    python perform/render_queue.py elliptic_curves "0-9" --percentage 50
     python perform/render_queue.py --blender ~/local/blender-5.1.2-linux-x64/blender
 
 The blender executable is taken from --blender, else from the environment variable BLENDER,
@@ -149,17 +152,43 @@ def choose(names, prompt, selection=None):
     return parse_selection(selection, names)
 
 
-def render_files(blend_files, blender):
+def render_command(blender, path, percentage=None):
+    """
+    The command that renders one file as an animation; with a percentage, the resolution percentage is set
+    before the render starts (blender handles its arguments in order, so --python-expr has to come before -a).
+    """
+    command = [blender, "-b", path]
+    if percentage is not None:
+        command += ["--python-expr",
+                    "import bpy; bpy.context.scene.render.resolution_percentage = %d" % percentage]
+    return command + ["-a"]
+
+
+def ask_percentage():
+    """
+    Ask for the resolution percentage; enter keeps the one stored in the files.
+    """
+    while True:
+        answer = input("Resolution percentage (1-100, enter = as stored in the files): ").strip()
+        if not answer:
+            return None
+        if answer.isdigit() and 1 <= int(answer) <= 100:
+            return int(answer)
+        print("Please enter a whole number from 1 to 100.")
+
+
+def render_files(blend_files, blender, percentage=None):
     """
     Render each blender file as an animation in the background, one after the other.
 
+    :param percentage: resolution percentage for all files, None keeps the one stored in each file
     :return: list of (file, return code, seconds)
     """
     results = []
     for i, path in enumerate(blend_files):
         print("\n==== [%d/%d] rendering %s" % (i + 1, len(blend_files), path), flush=True)
         start = time.time()
-        code = subprocess.run([blender, "-b", path, "-a"]).returncode
+        code = subprocess.run(render_command(blender, path, percentage)).returncode
         elapsed = time.time() - start
         print("==== finished %s with return code %d after %.0f s" % (os.path.basename(path), code, elapsed),
               flush=True)
@@ -172,7 +201,11 @@ def main():
     parser.add_argument("video", nargs="?", help="video directory, e.g. video_elliptic_curves or elliptic_curves")
     parser.add_argument("selection", nargs="?", help="sub scenes, e.g. 3, 0-9, [0-9], 1,4,7-9")
     parser.add_argument("--blender", default=None, help="blender executable")
+    parser.add_argument("-p", "--percentage", type=int, default=None,
+                        help="resolution percentage of the renders (1-100); default: as stored in the files")
     args = parser.parse_args()
+    if args.percentage is not None and not 1 <= args.percentage <= 100:
+        sys.exit("The percentage has to lie between 1 and 100.")
 
     blender = args.blender or find_blender()
     if not blender:
@@ -210,11 +243,14 @@ def main():
 
     if not blend_files:
         sys.exit("Nothing to render.")
-    print("\nRender queue:")
+    percentage = args.percentage
+    if percentage is None and args.selection is None:  # interactive: ask
+        percentage = ask_percentage()
+    print("\nRender queue (resolution percentage: %s):" % (percentage if percentage else "as stored"))
     for path in blend_files:
         print("  ", path)
 
-    results = render_files(blend_files, blender)
+    results = render_files(blend_files, blender, percentage)
     print("\nSummary:")
     for path, code, elapsed in results:
         print("  %-8s %6.0f s  %s" % ("ok" if code == 0 else "FAILED", elapsed, os.path.basename(path)))

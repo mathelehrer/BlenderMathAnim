@@ -6232,6 +6232,16 @@ def get_material_from_modifier(modifier, label):
 # ===  VOLUME SCATTER & ABSORPTION
 # ============================================================================
 
+def set_world_black():
+    """Make the world black for every ray: unlink whatever feeds the world's surface. The world then neither shows
+    a background nor lights the scene, e.g. for a dark room that only the scene's own lights illuminate (a world
+    volume, if any, stays)."""
+    world = bpy.context.scene.world
+    output = world.node_tree.nodes.get("World Output")
+    for link in list(output.inputs["Surface"].links):
+        world.node_tree.links.remove(link)
+
+
 def set_volume_scatter_background(density=1):
     world = bpy.data.worlds[-1]
     nodes = world.node_tree.nodes
@@ -6697,11 +6707,13 @@ def set_hdri_background(filename='', ext='exr', simple=False, transparent=False,
         links.new(mapping.outputs['Vector'], environment.inputs['Vector'])
 
     if simple:
-        # latest configuration first used for penrose video
-
+        # latest configuration first used for penrose video: the sky for every ray. It goes through the Background
+        # node at strength 1 (the same picture as linking the colour straight to the output), so that
+        # set_hdri_strength can dim it or light it up
         nodes.remove(light_path)
-        nodes.remove(bg)
-        links.new(environment.outputs['Color'], out.inputs['Surface'])
+        links.new(environment.outputs['Color'], bg.inputs['Color'])
+        bg.inputs['Strength'].default_value = 1.0
+        links.new(bg.outputs['Background'], out.inputs['Surface'])
     else:
 
         max = nodes.new(type='ShaderNodeMath')

@@ -907,7 +907,8 @@ class BezierDataCurve(BObject):
         self.bevel_depth = thickness * 0.05
         self.bevel_res = 4
 
-        super().__init__(obj=self.ref_obj, **kwargs)
+        # the name goes on to the object: grow() finds the curve data by the object's name
+        super().__init__(obj=self.ref_obj, name=self.name, **kwargs)
 
         # Link object to the scene
         ibpy.link(self.ref_obj)
