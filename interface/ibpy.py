@@ -402,6 +402,16 @@ def create_mesh(vertices, edges=[], faces=[], name='mesh', orient_faces=False):
     return mesh
 
 
+def mesh_object(vertices, faces, name="Mesh"):
+    """An object of a new mesh made of ``vertices`` and ``faces``, not yet linked (unlike :func:`create`, it runs no
+    operator on whatever is selected). A BObject around it gives the material and the animations::
+
+        quads = BObject(obj=ibpy.mesh_object([(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)], [(0, 1, 2, 3)]),
+                        name="Quads", color="text")
+    """
+    return bpy.data.objects.new(name, create_mesh(vertices, faces=faces, name=name))
+
+
 def add_vertex_group(bob, indices=None, name='VertexGroup', weight_function=lambda x: 1):
     obj = get_obj(bob)
     group = obj.vertex_groups.new(name=name)
@@ -515,6 +525,13 @@ def shade_smooth(auto=True):
     # bpy.ops.object.shade_smooth(use_auto_smooth=auto)
     # adjustments for blender 4.1
     bpy.ops.object.shade_smooth()
+
+
+def set_mesh_smooth(bob, smooth=True):
+    r"""Smooth (or flat) shading for every face of a mesh object, without operators, so it also works headless."""
+    mesh = get_obj(bob).data
+    mesh.polygons.foreach_set("use_smooth", [bool(smooth)] * len(mesh.polygons))
+    mesh.update()
 
 
 def select_faces(faces, normal):
@@ -2119,6 +2136,18 @@ def transform_into_world(b_obj, location):
 
 def set_location(b_obj, location):
     get_obj(b_obj).location = location
+
+
+def set_surface_render_method(bob, method="BLENDED"):
+    """How EEVEE renders the transparency of the materials of ``bob``: "DITHERED" (what :func:`customize_material` sets
+    for nice fades) or "BLENDED". Dithering turns a bright surface at a low alpha into scattered speckles, a sheet of
+    paper dimmed to 6 % for instance; blending keeps it smooth (at the price of no sorting within the object)::
+
+        ibpy.set_surface_render_method(paper, "BLENDED")
+    """
+    for slot in get_obj(bob).material_slots:
+        if slot.material is not None:
+            slot.material.surface_render_method = method
 
 
 
@@ -6620,6 +6649,25 @@ def add_font_text(body, font=None, size=1.0, align_x="LEFT", align_y="BOTTOM_BAS
     return bpy.data.objects.new(name, curve)
 
 
+def text_bounds(body, font=None, size=1.0):
+    """The ink box (x_min, x_max, y_min, y_max) of ``body`` as Blender sets it in ``font`` at ``size``, in the plane of
+    the text with the start of its baseline at the origin. A temporary text object is built, measured and removed, so
+    that a layout can be planned before anything is placed. Blender scales every font in its own way (the em of
+    Playfair Display comes out 0.785 of the size, of TeX Gyre Termes 0.743, of Arial Bold 0.69), and it ignores the
+    kerning of the GPOS table::
+
+        x_min, x_max, _, cap = ibpy.text_bounds("H", font="arial/ARIALBD.TTF")  # cap: the cap height at size 1
+    """
+    obj = add_font_text(body, font=font, size=size, name="TextBounds")
+    bpy.context.scene.collection.objects.link(obj)
+    bpy.context.view_layer.update()
+    xs, ys = [c[0] for c in obj.bound_box], [c[1] for c in obj.bound_box]
+    curve = obj.data
+    bpy.data.objects.remove(obj)
+    bpy.data.curves.remove(curve)
+    return min(xs), max(xs), min(ys), max(ys)
+
+
 def overlay_image_file(path, overlay, out=None, x=0):
     """Lay an image file over a rendered image file (alpha over) and save the result as PNG.
 
@@ -6796,6 +6844,17 @@ def set_hdri_background(filename='', ext='exr', simple=False, transparent=False,
             links.new(environment.outputs["Color"], mix.inputs[1])
 
     bpy.data.scenes["Scene"].render.film_transparent = transparent
+
+
+def set_world_sun_shadow(shadow=True):
+    """Whether the sun that EEVEE extracts from the brightest part of the world (``World.sun_threshold``) casts
+    shadows. Its light stays either way.
+
+    The extracted sun is a sharp, distant light: next to an HDRI background it throws crisp shadows of flat
+    text onto the objects behind it, where they read as ghost copies of the formulas. Switching its shadows off
+    keeps the look of the HDRI light without them.
+    """
+    bpy.data.worlds[-1].use_sun_shadow = shadow
 
 
 def hdri_background_rotate(rotation_euler=[0, 0, 0], begin_time=0, transition_time=DEFAULT_ANIMATION_TIME):

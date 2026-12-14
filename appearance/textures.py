@@ -544,6 +544,8 @@ def get_texture(material, **kwargs):
             material = billiards_cloth_material(**kwargs)
         elif material == "billiard_ball_material":
             material = real_billiard_ball_material(**kwargs)
+        elif material == "newsprint":
+            material = make_newsprint_material(**kwargs)
         elif material == "old_paper":
             material = create_old_paper(**kwargs)
         elif material == "old_paper_with_image":
@@ -1107,6 +1109,30 @@ def light_up_material(material, brighter):
 
     bsdf.inputs['Base Color'].default_value = color
     return mat
+
+
+def make_newsprint_material(paper=(0.78, 0.74, 0.64), fibre=(0.68, 0.64, 0.54), grain=14, **kwargs):
+    r"""Newsprint, the paper of a newspaper clipping (``color="newsprint"``): a matte off-white whose colour drifts a
+    little with a noise texture, like the clouds in cheap paper. The colours are linear, as the palette is; under the
+    Filmic view 0.78 reads as a warm off-white. ``grain`` is the scale of the noise in the object's own units.
+
+    A Principled BSDF, so that the fades and ``emission`` work as for palette colours; :func:`interface.ibpy.set_emission`
+    links the grainy colour into the emission as well. Some emission lets the paper read as paper in a dark scene
+    without a lamp of its own::
+
+        paper = Plane(u=[-3, 3], v=[-2, 2], resolution=1, color="newsprint", emission=0.5)
+    """
+    material = bpy.data.materials.new(name="newsprint")
+    material.use_nodes = True
+    tree = material.node_tree
+    bsdf = tree.nodes['Principled BSDF']
+    coords = TextureCoordinate(tree, location=(-6, 0), std_out="Object")
+    noise = NoiseTexture(tree, location=(-4, 0), scale=grain, detail=6, vector=coords.std_out, std_out="Fac")
+    ramp = ColorRamp(tree, location=(-2, 0), factor=noise.std_out, values=[0.3, 0.7],
+                     colors=[[*paper, 1], [*fibre, 1]])
+    tree.links.new(ramp.std_out, bsdf.inputs['Base Color'])
+    bsdf.inputs['Roughness'].default_value = 0.9
+    return material
 
 
 def make_frosty_material(**kwargs):
@@ -7702,3 +7728,196 @@ def hat_tile_fractal(**kwargs):
 
     _make_colors(tree, rz.repeat_output.outputs["result"], out_node, location=(0, -7))
     return mat
+
+
+def snake_scales_material(back=(0.03, 0.30, 0.10, 1), diamonds=(0.95, 0.62, 0.08, 1), belly=(0.80, 0.72, 0.42, 1),
+                          mouth=(0.55, 0.03, 0.06, 1), scale_size=0.16, diamond_spacing=1.1, name="SnakeScales",
+                          **kwargs):
+    r"""Snake skin for the tube of :class:`video_elliptic_curves_bitcoins.local_geometry_nodes_modifier.SnakeCurveModifier`.
+
+    Reads two geometry attributes: ``along`` (arc length along the body) and ``angle`` (around it, 0 on the
+    back, +-pi on the belly). The skin is a 2D Voronoi pattern in (along, angle * 0.35) whose cell borders are
+    dark grooves (also used as bump), coloured green on the back with a row of golden diamonds along the spine
+    (period ``diamond_spacing``), fading to a pale belly. Every scale gets a slightly different brightness.
+
+    :param back, diamonds, belly: rgba colours.
+    :param mouth: rgba colour of the inside of the tube (its back faces), seen where the jaws open.
+    :param scale_size: size of one scale in body units.
+    :param kwargs: passed to ``customize_material``; ``emission`` makes the snake glow by its own colour.
+    """
+    mat = bpy.data.materials.new(name=name)
+    mat.use_nodes = True
+    customize_material(mat, **kwargs)
+    nodes, links = mat.node_tree.nodes, mat.node_tree.links
+    bsdf = nodes.get("Principled BSDF")
+
+    def node(kind, x, y, **settings):
+        n = nodes.new(kind)
+        n.location = (x * 200, y * 200)
+        for key, value in settings.items():
+            setattr(n, key, value)
+        return n
+
+    def math(operation, a, b=None, x=0, y=0):
+        n = node("ShaderNodeMath", x, y, operation=operation)
+        for k, v in enumerate((a, b)):
+            if v is None:
+                continue
+            if isinstance(v, (int, float)):
+                n.inputs[k].default_value = v
+            else:
+                links.new(v, n.inputs[k])
+        return n.outputs[0]
+
+    along = node("ShaderNodeAttribute", -12, 2, attribute_name="along", attribute_type="GEOMETRY").outputs["Fac"]
+    angle = node("ShaderNodeAttribute", -12, 0, attribute_name="angle", attribute_type="GEOMETRY").outputs["Fac"]
+
+    # ---- the scales: Voronoi cells on the unrolled skin, staggered like roof tiles ------------------------------
+    uv = node("ShaderNodeCombineXYZ", -10, 1)
+    links.new(along, uv.inputs[0])
+    links.new(math("MULTIPLY", angle, 0.35, -11, 0), uv.inputs[1])
+    cells = node("ShaderNodeTexVoronoi", -9, 1, voronoi_dimensions="2D", feature="F1")
+    cells.inputs["Scale"].default_value = 1 / scale_size
+    cells.inputs["Randomness"].default_value = 0.35
+    links.new(uv.outputs[0], cells.inputs["Vector"])
+    edges = node("ShaderNodeTexVoronoi", -9, -1, voronoi_dimensions="2D", feature="DISTANCE_TO_EDGE")
+    edges.inputs["Scale"].default_value = 1 / scale_size
+    edges.inputs["Randomness"].default_value = 0.35
+    links.new(uv.outputs[0], edges.inputs["Vector"])
+    groove = node("ShaderNodeMapRange", -8, -1, clamp=True)  # 0 in the groove, 1 on the scale
+    links.new(edges.outputs["Distance"], groove.inputs["Value"])
+    groove.inputs["From Min"].default_value = 0.0
+    groove.inputs["From Max"].default_value = 0.12
+
+    # ---- where on the body: back -> belly, and the diamonds along the spine ---------------------------------------
+    side = math("ABSOLUTE", angle, None, -10, -3)  # 0 on the back, pi on the belly
+    belly_mix = node("ShaderNodeMapRange", -8, -3, clamp=True)
+    links.new(side, belly_mix.inputs["Value"])
+    belly_mix.inputs["From Min"].default_value = 1.6
+    belly_mix.inputs["From Max"].default_value = 2.3
+    # triangle wave along the body, 0 in the middle of a diamond and 1 between two diamonds
+    wave = math("ABSOLUTE", math("SUBTRACT", math("FRACT", math("DIVIDE", along, diamond_spacing, -11, -5), None,
+                                                  -10, -5), 0.5, -9, -5), None, -8, -5)
+    reach = math("ADD", math("MULTIPLY", wave, 2.0, -7, -5), math("DIVIDE", side, 0.95, -7, -6), -6, -5)
+    diamond = math("LESS_THAN", reach, 1.0, -5, -5)  # 1 inside a diamond
+
+    back_rgb = node("ShaderNodeMix", -4, -2, data_type="RGBA")
+    links.new(diamond, back_rgb.inputs[0])
+    back_rgb.inputs[6].default_value = back
+    back_rgb.inputs[7].default_value = diamonds
+    skin = node("ShaderNodeMix", -3, -2, data_type="RGBA")
+    links.new(belly_mix.outputs[0], skin.inputs[0])
+    links.new(back_rgb.outputs[2], skin.inputs[6])
+    skin.inputs[7].default_value = belly
+
+    # ---- every scale a little brighter or darker, the grooves dark --------------------------------------------------
+    jitter = node("ShaderNodeMapRange", -7, 1)
+    links.new(cells.outputs["Distance"], jitter.inputs["Value"])  # any per-cell-ish variation does
+    jitter.inputs["To Min"].default_value = 1.15
+    jitter.inputs["To Max"].default_value = 0.7
+    shade = math("MULTIPLY", jitter.outputs[0], math("ADD", math("MULTIPLY", groove.outputs[0], 0.85, -6, -1), 0.15,
+                                                       -5, -1), -4, 0)
+    colour = node("ShaderNodeMix", -2, -1, data_type="RGBA", blend_type="MULTIPLY")
+    colour.inputs[0].default_value = 1.0
+    links.new(skin.outputs[2], colour.inputs[6])
+    shade_rgb = node("ShaderNodeCombineColor", -3, 0)
+    for k in range(3):
+        links.new(shade, shade_rgb.inputs[k])
+    links.new(shade_rgb.outputs[0], colour.inputs[7])
+
+    bump = node("ShaderNodeBump", -2, -4)
+    bump.inputs["Strength"].default_value = 0.6
+    bump.inputs["Distance"].default_value = 0.02
+    links.new(groove.outputs[0], bump.inputs["Height"])
+
+    # the inside of the tube, seen through the open mouth: plain red, no scales
+    inside = node("ShaderNodeNewGeometry", -2, 2)
+    final = node("ShaderNodeMix", -1, 0, data_type="RGBA")
+    links.new(inside.outputs["Backfacing"], final.inputs[0])
+    links.new(colour.outputs[2], final.inputs[6])
+    final.inputs[7].default_value = mouth
+
+    links.new(final.outputs[2], bsdf.inputs["Base Color"])
+    links.new(final.outputs[2], bsdf.inputs[EMISSION])
+    links.new(bump.outputs["Normal"], bsdf.inputs["Normal"])
+    bsdf.inputs["Roughness"].default_value = 0.35
+    return mat
+
+
+def snake_mouth_material(flesh=(0.72, 0.16, 0.22, 1), throat=(0.16, 0.01, 0.03, 1), name="SnakeMouth", **kwargs):
+    r"""Inside of the open mouth of :class:`video_elliptic_curves_bitcoins.local_geometry_nodes_modifier.SnakeCurveModifier`.
+
+    Pink flesh on the palate and the floor of the mouth, darkening towards the throat. Reads the float attribute
+    ``depth`` (0 at the lips or the tips of the jaws, 1 deep in the mouth corner), which the modifier stores on
+    the palate, on the floor of the mouth and on the skin between the jaws.
+
+    :param flesh, throat: rgba colours at depth 0 and depth 1.
+    :param kwargs: passed to ``customize_material``; ``emission`` lets the mouth glow by its own colour.
+    """
+    mat = bpy.data.materials.new(name=name)
+    mat.use_nodes = True
+    customize_material(mat, **kwargs)
+    nodes, links = mat.node_tree.nodes, mat.node_tree.links
+    bsdf = nodes.get("Principled BSDF")
+
+    depth = nodes.new("ShaderNodeAttribute")
+    depth.attribute_name = "depth"
+    depth.location = (-800, 200)
+    ramp = nodes.new("ShaderNodeValToRGB")
+    ramp.location = (-550, 200)
+    ramp.color_ramp.elements[0].color = flesh
+    ramp.color_ramp.elements[1].position = 0.85
+    ramp.color_ramp.elements[1].color = throat
+    links.new(depth.outputs["Fac"], ramp.inputs["Fac"])
+    links.new(ramp.outputs["Color"], bsdf.inputs["Base Color"])
+    links.new(ramp.outputs["Color"], bsdf.inputs[EMISSION])
+    bsdf.inputs["Roughness"].default_value = 0.3
+    return mat
+
+
+def top_glow_material(body=(0.004, 0.012, 0.035, 1), top=(0.12, 0.5, 0.95, 1), body_emission=0.4, top_emission=5.0,
+                      threshold=0.7, name="TopGlow", **kwargs):
+    r"""Two-tone material for an extruded floor plan, such as the walls of a maze: faces whose normal (in object
+    coordinates) points up, z > ``threshold``, are ``top`` and glow with ``top_emission``; the sides are ``body``
+    and glow with ``body_emission``. Used by the labyrinth thumbnail of video_elliptic_curves_bitcoins.
+
+    :param body, top: linear rgba colours.
+    :param kwargs: passed to ``customize_material`` (roughness, metallic, alpha, ...).
+    """
+    mat = bpy.data.materials.new(name=name)
+    mat.use_nodes = True
+    customize_material(mat, **kwargs)
+    nodes, links = mat.node_tree.nodes, mat.node_tree.links
+    bsdf = nodes.get("Principled BSDF")
+
+    coords = nodes.new("ShaderNodeTexCoord")
+    coords.location = (-1000, 300)
+    split = nodes.new("ShaderNodeSeparateXYZ")
+    split.location = (-800, 300)
+    links.new(coords.outputs["Normal"], split.inputs[0])
+    step = nodes.new("ShaderNodeMapRange")
+    step.location = (-600, 300)
+    step.inputs["From Min"].default_value = threshold - 0.05
+    step.inputs["From Max"].default_value = threshold + 0.05
+    links.new(split.outputs["Z"], step.inputs["Value"])
+
+    # ShaderNodeMix keeps one socket set per data type: for RGBA the factor is inputs[0], A/B are inputs[6]/[7]
+    # and the result is outputs[2]
+    color = nodes.new("ShaderNodeMix")
+    color.data_type = "RGBA"
+    color.location = (-350, 400)
+    links.new(step.outputs["Result"], color.inputs[0])
+    color.inputs[6].default_value = body
+    color.inputs[7].default_value = top
+    glow = nodes.new("ShaderNodeMix")
+    glow.data_type = "RGBA"
+    glow.location = (-350, 100)
+    links.new(step.outputs["Result"], glow.inputs[0])
+    glow.inputs[6].default_value = tuple(body_emission * c for c in body[:3]) + (1,)
+    glow.inputs[7].default_value = tuple(top_emission * c for c in top[:3]) + (1,)
+    links.new(color.outputs[2], bsdf.inputs["Base Color"])
+    links.new(glow.outputs[2], bsdf.inputs[EMISSION])
+    bsdf.inputs["Emission Strength"].default_value = 1.0
+    bsdf.inputs["Roughness"].default_value = 0.4
+    return mat
+
