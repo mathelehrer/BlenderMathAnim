@@ -7849,7 +7849,7 @@ def snake_mouth_material(flesh=(0.72, 0.16, 0.22, 1), throat=(0.16, 0.01, 0.03, 
 
     Pink flesh on the palate and the floor of the mouth, darkening towards the throat. Reads the float attribute
     ``depth`` (0 at the lips or the tips of the jaws, 1 deep in the mouth corner), which the modifier stores on
-    the palate, on the floor of the mouth and on the skin between the jaws.
+    the palate, on the floor of the mouth and (1) on the throat wall at the mouth corner.
 
     :param flesh, throat: rgba colours at depth 0 and depth 1.
     :param kwargs: passed to ``customize_material``; ``emission`` lets the mouth glow by its own colour.
