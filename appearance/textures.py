@@ -7731,18 +7731,20 @@ def hat_tile_fractal(**kwargs):
 
 
 def snake_scales_material(back=(0.03, 0.30, 0.10, 1), diamonds=(0.95, 0.62, 0.08, 1), belly=(0.80, 0.72, 0.42, 1),
-                          mouth=(0.55, 0.03, 0.06, 1), scale_size=0.16, diamond_spacing=1.1, name="SnakeScales",
-                          **kwargs):
+                          mouth=(0.55, 0.03, 0.06, 1), scale_size=0.16, diamond_spacing=1.1, displacement=0.01,
+                          name="SnakeScales", **kwargs):
     r"""Snake skin for the tube of :class:`video_elliptic_curves_bitcoins.local_geometry_nodes_modifier.SnakeCurveModifier`.
 
     Reads two geometry attributes: ``along`` (arc length along the body) and ``angle`` (around it, 0 on the
     back, +-pi on the belly). The skin is a 2D Voronoi pattern in (along, angle * 0.35) whose cell borders are
-    dark grooves (also used as bump), coloured green on the back with a row of golden diamonds along the spine
-    (period ``diamond_spacing``), fading to a pale belly. Every scale gets a slightly different brightness.
+    dark grooves (also used as bump and displacement, so that the scales stand out of the skin), coloured green on
+    the back with a row of golden diamonds along the spine (period ``diamond_spacing``), fading to a pale belly.
+    Every scale gets a slightly different brightness.
 
     :param back, diamonds, belly: rgba colours.
     :param mouth: rgba colour of the inside of the tube (its back faces), seen where the jaws open.
     :param scale_size: size of one scale in body units.
+    :param displacement: height difference between a scale and the groove around it, in body units.
     :param kwargs: passed to ``customize_material``; ``emission`` makes the snake glow by its own colour.
     """
     mat = bpy.data.materials.new(name=name)
@@ -7828,11 +7830,22 @@ def snake_scales_material(back=(0.03, 0.30, 0.10, 1), diamonds=(0.95, 0.62, 0.08
     bump = node("ShaderNodeBump", -2, -4)
     bump.inputs["Strength"].default_value = 0.6
     bump.inputs["Distance"].default_value = 0.02
-    links.new(groove.outputs[0], bump.inputs["Height"])
+    height = node("NodeReroute", -2.9, -4.5)
+    links.new(groove.outputs[0], height.inputs[0])
+    links.new(height.outputs[0], bump.inputs["Height"])
+
+    # the same height moves the surface itself: half of it up on the scales, half down in the grooves
+    displace = node("ShaderNodeDisplacement", 0.7, -2.5, space="OBJECT")
+    displace.inputs["Midlevel"].default_value = 0.5
+    displace.inputs["Scale"].default_value = displacement
+    links.new(height.outputs[0], displace.inputs["Height"])
+    output = nodes.get("Material Output")
+    links.new(displace.outputs["Displacement"], output.inputs["Displacement"])
+    mat.displacement_method = "BOTH"  # displacement and bump
 
     # the inside of the tube, seen through the open mouth: plain red, no scales
     inside = node("ShaderNodeNewGeometry", -2, 2)
-    final = node("ShaderNodeMix", -1, 0, data_type="RGBA")
+    final = node("ShaderNodeMix", -0.4, 0.5, data_type="RGBA")
     links.new(inside.outputs["Backfacing"], final.inputs[0])
     links.new(colour.outputs[2], final.inputs[6])
     final.inputs[7].default_value = mouth
@@ -7841,6 +7854,8 @@ def snake_scales_material(back=(0.03, 0.30, 0.10, 1), diamonds=(0.95, 0.62, 0.08
     links.new(final.outputs[2], bsdf.inputs[EMISSION])
     links.new(bump.outputs["Normal"], bsdf.inputs["Normal"])
     bsdf.inputs["Roughness"].default_value = 0.35
+    bsdf.location = (220, 80)
+    output.location = (650, 60)
     return mat
 
 
