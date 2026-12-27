@@ -822,9 +822,11 @@ class SimpleTexBObject(SVGBObject):
         self.write(letter_set=letter_set, letter_range=letter_range, begin_time=begin_time,
                    transition_time=transition_time, writing=writing)
 
-    def change_alpha(self, alpha=1, begin_time=0, transition_time=DEFAULT_ANIMATION_TIME):
-        [letter.change_alpha(alpha=alpha, begin_time=begin_time, transition_time=transition_time) for letter in
-         self.letters]
+    def change_alpha(self, alpha=1, begin_time=0, transition_time=DEFAULT_ANIMATION_TIME, from_value=None):
+        """``from_value`` None: the alpha that each letter has at ``begin_time`` (looked up, slow in a large scene)"""
+        for letter in self.letters:
+            letter.change_alpha(alpha=alpha, from_value=from_value, begin_time=begin_time,
+                                transition_time=transition_time)
         return begin_time + transition_time
 
     def change_emission(self, from_value=0, to_value=1, slot=0, slots=None, begin_time=0,

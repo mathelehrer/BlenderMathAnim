@@ -12444,3 +12444,85 @@ class ExtendedBrainFuckTapeModifier(GeometryNodesModifier):
                    glyph_realize, glyph_fill, glyph_material, shift, glyph_place])
         return glyphs
 
+
+class GlassPanelModifier(GeometryNodesModifier):
+    r"""A pane of glass with rounded corners and a glowing rim, hanging from its top edge.
+
+    The pane is a rounded rectangle in the host's x-y plane, ``Width`` wide and ``Height`` high, centred in x with its
+    top edge on y = 0, so that a growing ``Height`` lets it grow downwards while the top stays where it is: the memo
+    :class:`objects.memo_panel.MemoPanel` grows by a line whenever an entry is added. The rim is a tube of radius ``Rim`` along the edge;
+    the pane is filled with ``glass`` (:func:`appearance.textures.glass_panel_material`, whose coordinates expect the
+    top edge on y = 0). The host's own geometry is not used.
+
+    :param width:       of the pane (a dial, ``Width``).
+    :param height:      of the pane (a dial, ``Height``).
+    :param radius:      of the corners (a dial, ``Radius``); it shrinks by itself on a pane lower than two radii.
+    :param rim:         radius of the rim tube (a dial, ``Rim``).
+    :param glass:       the material of the pane.
+    :param rim_color:   palette name of the rim.
+    :param rim_emission: its emission strength.
+
+    The dials a scene animates are ``Height`` and ``Width``::
+
+        pane = GlassPanelModifier(width=4, height=0.8, glass=textures.glass_panel_material(name="MemoGlass"))
+        host = BObject(mesh=ibpy.create_mesh(vertices=[(0, 0, 0)]), name="Memo")
+        host.add_mesh_modifier(type='NODES', node_modifier=pane)
+        height = ibpy.get_geometry_node_from_modifier(pane, "Height")
+        ibpy.change_default_value(height, from_value=0.8, to_value=1.3, begin_time=2, transition_time=0.5)
+    """
+
+    def __init__(self, width=4, height=1, radius=0.25, rim=0.018, glass=None, rim_color="text", rim_emission=1.5,
+                 name="GlassPanel", **kwargs):
+        self.width = width
+        self.height = height
+        self.radius = radius
+        self.rim = rim
+        self.glass = glass
+        self.rim_color = rim_color
+        self.rim_emission = rim_emission
+        super().__init__(name=name, automatic_layout=False)
+
+    def create_node(self, tree, **kwargs):
+        dials = self._control_frame(tree)
+        outline = self._outline_frame(tree, dials)
+        pane, rim = self._pane_frame(tree, outline, dials)
+        join = JoinGeometry(tree, location=(9, 0), geometry=[pane, rim], name="Panel")
+        self.group_outputs.location = (10 * 200, 0)
+        tree.links.new(join.geometry_out, self.group_outputs.inputs["Geometry"])
+
+    # ------------------------------------------------------------------
+    def _control_frame(self, tree):
+        frame = Frame(tree, location=(0, 0), label="Control", name="ControlFrame")
+        return {label: InputValue(tree, location=(0, -k), value=value, name=label, parent=frame)
+                for k, (label, value) in enumerate((("Width", self.width), ("Height", self.height),
+                                                    ("Radius", self.radius), ("Rim", self.rim)))}
+
+    # ------------------------------------------------------------------
+    def _outline_frame(self, tree, dials):
+        frame = Frame(tree, location=(0, 0), label="Outline", name="OutlineFrame")
+        rectangle = Quadrilateral(tree, location=(2, 0), width=dials["Width"].std_out,
+                                  height=dials["Height"].std_out, name="Rectangle", parent=frame)
+        # the centre of the rectangle half a height below the top edge
+        down = MathNode(tree, location=(2, -2), operation="MULTIPLY", inputs0=dials["Height"].std_out, inputs1=-0.5,
+                        name="HalfDown", parent=frame)
+        hung = TransformGeometry(tree, location=(3, 0), geometry=rectangle.geometry_out, translation_y=down.std_out,
+                                 name="FromTheTop", parent=frame)
+        rounded = FilletCurve(tree, location=(4, 0), mode="Poly", radius=dials["Radius"].std_out,
+                              curve=hung.geometry_out, count=8, limit_radius=True, name="Rounded", parent=frame)
+        return rounded.geometry_out
+
+    # ------------------------------------------------------------------
+    def _pane_frame(self, tree, outline, dials):
+        frame = Frame(tree, location=(0, 0), label="Pane", name="PaneFrame")
+        fill = FillCurve(tree, location=(5, 0), curve=outline, name="Fill", parent=frame)
+        glass = SetMaterial(tree, location=(6, 0), geometry=fill.geometry_out,
+                            material=self.glass if self.glass is not None else "text", name="Glass", parent=frame)
+        self.materials.append(glass.material)
+        profile = CurveCircle(tree, location=(5, -2), resolution=8, radius=1, name="RimProfile", parent=frame)
+        tube = CurveToMesh(tree, location=(6, -1), curve=outline, profile_curve=profile.geometry_out,
+                           scale=dials["Rim"].std_out, name="RimTube", parent=frame)
+        smooth = SetShadeSmooth(tree, location=(7, -1), geometry=tube.geometry_out, name="RimSmooth", parent=frame)
+        rim = SetMaterial(tree, location=(8, -1), geometry=smooth.geometry_out, material=self.rim_color,
+                          emission=self.rim_emission, name="Rim", parent=frame)
+        self.materials.append(rim.material)
+        return glass.geometry_out, rim.geometry_out

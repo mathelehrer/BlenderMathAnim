@@ -77,7 +77,8 @@ class BDerivation:
         :param location: first-line location when no display is used
         :param line_spacing: per-line offset vector when no display is used
         :param tex_kwargs: forwarded to every SimpleTexBObject line
-            (color, text_size, thickness, ...)
+            (color, text_size, thickness, ...); with an ``emission`` given,
+            highlighted letters settle back to it (else to 0)
         """
         self.display = display
         self.align_char = align_char
@@ -197,6 +198,7 @@ class BDerivation:
                   begin_time=0, transition_time=DEFAULT_ANIMATION_TIME, restore=True,**kwargs):
         """Flash a substring of the current line (tint + emission pulse)."""
         indices = self.current.find_letters(substring, occurrence=occurrence)
+        kwargs.setdefault('rest_emission', self.tex_kwargs.get('emission', 0))
         return highlight_letters(self.current, indices, color=color, emission=emission,
                                  begin_time=begin_time, transition_time=transition_time,
                                  restore=restore,**kwargs)
@@ -342,6 +344,7 @@ class BDerivation:
             for spec in specs:
                 indices.extend(source.find_letters(spec))
             highlight_letters(source, indices, color=highlight_color,
+                              rest_emission=self.tex_kwargs.get('emission', 0),
                               begin_time=begin_time, transition_time=0.5 * transition_time)
             flight_begin = begin_time + 0.25 * transition_time
             flight_time = 0.75 * transition_time

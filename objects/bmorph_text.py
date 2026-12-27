@@ -119,6 +119,10 @@ def rebuild_curve(curve, snapshots, cyclic):
     """Rewrite the curve's splines to the compiled layout and add one
     absolute shape key block per snapshot."""
     data = curve.data
+    if data.shape_keys is not None:
+        # a copy of a letter that has been rebuilt already (one letter splits into several) brings the shape keys of
+        # its donor along and would turn into the same target
+        curve.shape_key_clear()
     resolution = data.splines[0].resolution_u if len(data.splines) else 12
     data.splines.clear()
     for arr, cyc in zip(snapshots[0], cyclic):
@@ -169,7 +173,13 @@ class BMorphText(SimpleTexBObject):
               two-expression chain.  Dict ``{src: tgt}`` where ``tgt`` may be
               an int, a tuple of ints (split) or ``None`` (vanish in place);
               or an iterable of ``(src, tgt)`` pairs where ``src=None``
-              forces a fresh appearance of ``tgt``.
+              forces a fresh appearance of ``tgt``. Or, easier to read, a dict
+              ``{substring: substring}`` of LaTeX fragments as in
+              :meth:`find_letters` (``"x@1"`` for the second x): the letters
+              of the first turn into those of the second, one by one (a
+              single letter splits into several). Then nothing is matched
+              automatically: what is not named shrinks away or appears in
+              place, e.g. ``mapping={"y^2=x^3+": "y^2=x^3+", "b": "7"}``.
             * ``mappings``: list with one such mapping (or ``None``) per
               transition for longer chains.
             * ``auto``: if ``False``, only manually mapped letters morph;
@@ -258,10 +268,41 @@ class BMorphText(SimpleTexBObject):
             self._signatures.append(sigs)
 
         for t in range(self.number_of_transitions()):
+            mapping, auto = self.mappings[t], self.auto
+            if isinstance(mapping, dict) and any(isinstance(key, str) for key in mapping):
+                mapping, auto = self._letter_pairs(t, mapping), False
             plan = plan_transition(self._signatures[t], self._signatures[t + 1],
-                                   mapping=self.mappings[t], auto=self.auto,
+                                   mapping=mapping, auto=auto,
                                    auto_threshold=self.auto_threshold)
             self.plans.append(plan)
+
+    def _letter_pairs(self, t, mapping):
+        """The (source, target) letter indices of a mapping between LaTeX fragments of transition ``t``."""
+        pairs = []
+        for source, target in mapping.items():
+            src, tgt = self.texts[t].find_letters(source), self.texts[t + 1].find_letters(target)
+            if len(src) == 1:
+                src = src * len(tgt)
+            if len(src) != len(tgt):
+                raise ValueError("%r has %d letters, %r has %d" % (source, len(src), target, len(tgt)))
+            if source.split("@")[0] == target.split("@")[0] and len(src) > 1:
+                # the same symbols on both sides: the order of the letters may differ between two expressions (an x and
+                # its exponent, for example), so they are paired by their places within the fragment
+                def places(step, letters):
+                    points = [self.texts[step].letters[i].ref_obj.location for i in letters]
+                    left, low = min(p[0] for p in points), min(p[1] for p in points)
+                    # relative to the size, which changes when a fragment leaves a fraction
+                    size = max([p[0] - left for p in points] + [p[1] - low for p in points] + [1e-6])
+                    return [((p[0] - left) / size, (p[1] - low) / size) for p in points]
+
+                rest = list(zip(tgt, places(t + 1, tgt)))
+                tgt = []
+                for x, y in places(t, src):
+                    best = min(rest, key=lambda item: (item[1][0] - x) ** 2 + (item[1][1] - y) ** 2)
+                    rest.remove(best)
+                    tgt.append(best[0])
+            pairs += zip(src, tgt)
+        return pairs
 
     def _build_chains(self):
         """Trace every physical curve through the expression chain."""
@@ -341,6 +382,11 @@ class BMorphText(SimpleTexBObject):
                 chain.curve.location = donor.location
                 chain.curve.rotation_euler = donor.rotation_euler
                 ibpy.link(chain.curve)
+                # the donor is never written, and only writing gives a letter the emission of its text
+                for slot in chain.curve.material_slots:
+                    for node in slot.material.node_tree.nodes if slot.material else ():
+                        if node.type == 'BSDF_PRINCIPLED':
+                            node.inputs['Emission Strength'].default_value = self.emission
                 # invisible until its split/appear transition
                 chain.curve.scale = (0, 0, 0)
                 ibpy.insert_keyframe(chain.curve, "scale", frame=0)

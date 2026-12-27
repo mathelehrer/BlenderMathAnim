@@ -600,7 +600,9 @@ def add_attribute(bob, name="attribute", attribute=None, type='FLOAT', domain='P
     obj = get_obj(bob)
     if attribute:
         attr = obj.data.attributes.new(name=name, type=type, domain=domain)
-        attr.data.foreach_set('value', attribute)
+        # vectors and colours are passed as one flat list
+        attr.data.foreach_set({'FLOAT_COLOR': 'color', 'BYTE_COLOR': 'color', 'FLOAT_VECTOR': 'vector'}.get(type, 'value'),
+                              attribute)
 
 
 def apply_scale(bob):
@@ -666,7 +668,10 @@ def un_select(obj):
 
 
 def deselect_all():
-    bpy.ops.object.select_all(action='DESELECT')
+    """Deselect every object of the view layer. Only the selected ones are touched: the select_all operator walks
+    every object, which cost ~50 ms a call (profiled) in a scene of a few thousand objects."""
+    for obj in list(bpy.context.view_layer.objects.selected):
+        obj.select_set(False)
 
 
 def set_select(obj, value=True):
@@ -1249,6 +1254,23 @@ def add_area_light(**kwargs):
     return area
 
 
+def link_light(light, bobs):
+    """Let ``light`` shine only on ``bobs`` and their children (light linking, in EEVEE and Cycles). Call it after
+    their ``appear``, which moves an object out of the first collection it finds it in::
+
+        lamp = AreaLight(target=stage, location=Vector([-3, -5, 4]), energy=300)
+        console.appear(begin_time=1, transition_time=0.4)
+        ibpy.link_light(lamp, [console])
+    """
+    obj = get_obj(light)
+    receivers = bpy.data.collections.new(obj.name + "Receivers")
+    for bob in bobs:
+        for receiver in (get_obj(bob), *get_obj(bob).children_recursive):
+            receivers.objects.link(receiver)
+    obj.light_linking.receiver_collection = receivers
+    return receivers
+
+
 def add_point_light(**kwargs):
     '''
     :param kwargs: location,radius,scale,energy
@@ -1388,15 +1410,20 @@ def set_camera_lens(lens=50, clip_end=1000):
     cam.data.clip_end = clip_end
 
 
-def add_sound(filepath, begin_time=0, channel=1, name=None):
+def add_sound(filepath, begin_time=0, channel=1, name=None, start=None, end=None):
     """Put a sound file into the video sequencer, starting at ``begin_time`` (seconds).
 
     It plays along in the viewport and is muxed into a rendered movie (with an audio
     codec set); image sequences carry no sound, add the file when editing.
 
+    With ``start`` and/or ``end`` (seconds of the file) only that stretch of the file is
+    played, and second ``start`` of the file is heard at ``begin_time``; several pieces
+    of one recording, each a strip of its own name, put together a cut of it.
+
     Example::
 
         ibpy.add_sound("media/sound/scene.wav", begin_time=0)
+        ibpy.add_sound("narration.wav", begin_time=31.5, start=113.25, end=156.9, name="Piece2")
 
     :return: the sound strip.
     """
@@ -1405,7 +1432,13 @@ def add_sound(filepath, begin_time=0, channel=1, name=None):
     name = name or os.path.splitext(os.path.basename(filepath))[0]
     if name in editor.strips:
         editor.strips.remove(editor.strips[name])
-    return editor.strips.new_sound(name, filepath, channel, int(begin_time * FRAME_RATE) + 1)
+    head = int(round((start or 0) * FRAME_RATE))
+    strip = editor.strips.new_sound(name, filepath, channel, int(begin_time * FRAME_RATE) + 1 - head)
+    if head:
+        strip.frame_offset_start = head
+    if end is not None:
+        strip.frame_offset_end = max(0, strip.frame_duration - int(round(end * FRAME_RATE)))
+    return strip
 
 
 def set_resolution(width, height):
@@ -2372,6 +2405,57 @@ def change_emission_of_material(mat, from_value, to_value, begin_frame, frame_du
         insert_keyframe(bsdf.inputs['Emission Strength'], 'default_value', frame=begin_frame)
         bsdf.inputs['Emission Strength'].default_value = to_value
         insert_keyframe(bsdf.inputs['Emission Strength'], 'default_value', frame=begin_frame + frame_duration)
+
+
+def scale_emission(factor, materials=None):
+    """Make everything glow ``factor`` times as strongly: the emission strength of every Principled BSDF and
+    Emission node of the materials (by default all materials of the file and the shader node groups) is multiplied
+    by ``factor``, whether it is a fixed value, keyframed (all its keyframes) or linked from other nodes (a multiply
+    node is put in between). In a scene without lamps this dims whatever the glowing things light, and the bloom of
+    the compositor, too. Call it once, at the end of the construction of a scene: emission keyframed after the call is
+    not scaled, and a second call scales again. Returns how many strengths were scaled.
+
+    Example: ``ibpy.scale_emission(0.5)`` halves the glow of the whole picture.
+    """
+    sockets = {'BSDF_PRINCIPLED': 'Emission Strength', 'EMISSION': 'Strength'}
+    if materials is None:
+        trees = [m.node_tree for m in bpy.data.materials if m.node_tree] + \
+                [group for group in bpy.data.node_groups if group.bl_idname == 'ShaderNodeTree']
+    else:
+        trees = [m.node_tree for m in materials if m.node_tree]
+    count = 0
+    for tree in trees:
+        curves, drivers = {}, {}
+        if tree.animation_data:
+            curves = {fcurve.data_path: fcurve for fcurve in iter_slot_fcurves(tree.animation_data)}
+            drivers = {fcurve.data_path: fcurve.driver for fcurve in tree.animation_data.drivers}
+        for node in list(tree.nodes):
+            if node.type not in sockets:
+                continue
+            socket = node.inputs[sockets[node.type]]
+            path = socket.path_from_id("default_value")
+            if socket.is_linked:
+                multiply = tree.nodes.new("ShaderNodeMath")
+                multiply.operation = 'MULTIPLY'
+                multiply.inputs[1].default_value = factor
+                multiply.location = (node.location.x - 200, node.location.y - 250)
+                tree.links.new(socket.links[0].from_socket, multiply.inputs[0])
+                tree.links.new(multiply.outputs[0], socket)
+            elif path in drivers:
+                if drivers[path].type != 'SCRIPTED':
+                    print("scale_emission: the driver of", tree.name, path, "is not scripted, left as it is")
+                    continue
+                drivers[path].expression = "(%s)*%r" % (drivers[path].expression, factor)
+            else:
+                socket.default_value *= factor
+                if path in curves:
+                    for key in curves[path].keyframe_points:
+                        key.co[1] *= factor
+                        key.handle_left[1] *= factor
+                        key.handle_right[1] *= factor
+                    curves[path].update()
+            count += 1
+    return count
 
 
 def change_alpha_by_name(name_part, from_value, to_value, begin_frame, frame_duration):
@@ -6931,6 +7015,19 @@ def set_taa_render_samples(taa_render_samples=64, begin_frame=0):
         scene.keyframe_insert(data_path="eevee.taa_render_samples", frame=begin_frame)
 
 
+def change_exposure(from_value=0, to_value=0, begin_time=0, transition_time=1):
+    """Key the exposure of the view transform (in stops, 0 = unchanged), which brightens or darkens the whole picture:
+    from -10 to 0 it comes out of the dark. It belongs to the scene, not to the compositor.
+
+    Example: ``ibpy.change_exposure(from_value=-10, to_value=0, begin_time=0, transition_time=0.8)``
+    """
+    settings = bpy.context.scene.view_settings
+    for value, time in ((from_value, begin_time), (to_value, begin_time + transition_time)):
+        settings.exposure = value
+        settings.keyframe_insert("exposure", frame=time * FRAME_RATE)
+    return begin_time + transition_time
+
+
 def set_exposure(value):
     scene = bpy.context.scene
     scene.use_nodes = True
@@ -7514,10 +7611,12 @@ def change_solidifier_thickness(bob, from_value=0, to_value=1, begin_time=0, tra
     insert_keyframe(modifier, 'thickness', (begin_time + transition_time) * FRAME_RATE)
 
 
-def add_bevel_modifier(b_obj, width=0.1):
+def add_bevel_modifier(b_obj, width=0.1, segments=1):
+    """Round the edges of a mesh by ``width``, with ``segments`` faces across each rounding (1: a chamfer)."""
     obj = get_obj(b_obj)
     modifier = obj.modifiers.new(name='bevel', type='BEVEL')
     modifier.width = width
+    modifier.segments = segments
     return modifier
 
 
@@ -8569,7 +8668,78 @@ def get_offset_factor_at_frame(b_obj, target, frame):
     return constraint.offset_factor
 
 
+def iter_slot_fcurves(animation_data):
+    """Yield the f-curves that animate the owner of ``animation_data``: those of its action, and in a slotted action
+    (Blender >= 4.4) only those of the slot assigned to it, since one action can carry the curves of several owners.
+    """
+    action = animation_data.action
+    if action is None:
+        return
+    legacy = getattr(action, "fcurves", None)
+    if legacy is not None:
+        for fcurve in legacy:
+            yield fcurve
+        return
+    slot = getattr(animation_data, "action_slot", None)
+    for layer in action.layers:
+        for strip in layer.strips:
+            for channelbag in strip.channelbags:
+                if slot is None or channelbag.slot == slot:
+                    for fcurve in channelbag.fcurves:
+                        yield fcurve
+
+
+def set_interpolation(b_obj, data_path, interpolation="LINEAR", easing="AUTO", begin_frame=None, end_frame=None):
+    """Set how the keyframes of a property of an object (``location``, ``scale``, ``rotation_euler``, ...) lead on to
+    the next one; a keyframe's interpolation rules the stretch that starts at it. Only the keyframes from
+    ``begin_frame`` to ``end_frame`` are changed, when given. ``easing`` ('AUTO', 'EASE_IN', 'EASE_OUT',
+    'EASE_IN_OUT') shapes the curved modes 'SINE', 'QUAD', 'CUBIC', 'EXPO', 'BACK', 'BOUNCE', ... Works with legacy
+    and slotted actions. A fall that gathers speed::
+
+        ball.move(direction=Vector([0, 0, -3]), begin_time=1, transition_time=0.5)
+        ibpy.set_interpolation(ball, "location", "QUAD", easing="EASE_IN", begin_frame=59, end_frame=61)
+    """
+    obj = get_obj(b_obj)
+    animation = obj.animation_data
+    if animation is None:
+        return
+    for fcurve in iter_slot_fcurves(animation):
+        if fcurve.data_path != data_path:
+            continue
+        for point in fcurve.keyframe_points:
+            frame = point.co[0]
+            if (begin_frame is None or frame >= begin_frame) and (end_frame is None or frame <= end_frame):
+                point.interpolation = interpolation
+                point.easing = easing
+
+
+def get_animated_vector_at_frame(b_obj, data_path, frame):
+    """The value of a vector property of an object (``location``, ``scale``, ``rotation_euler``) at ``frame``, read
+    from its own f-curves, without evaluating the scene: a ``frame_set`` evaluates every geometry-node tree of the
+    scene, which makes a scene with heavy trees slow to build when it asks for many such values.
+
+    Returns None when the f-curves do not tell the whole story, i.e. when the property is driven or the object has
+    NLA tracks; evaluate the scene then. Channels without an f-curve keep their current value, as with ``frame_set``::
+
+        location = ibpy.get_animated_vector_at_frame(ball, "location", 120)
+    """
+    obj = get_obj(b_obj)
+    value = getattr(obj, data_path).copy()
+    animation = obj.animation_data
+    if animation is None:
+        return value
+    if len(animation.nla_tracks) > 0 or any(driver.data_path == data_path for driver in animation.drivers):
+        return None
+    for fcurve in iter_slot_fcurves(animation):
+        if fcurve.data_path == data_path:
+            value[fcurve.array_index] = fcurve.evaluate(int(frame))
+    return value
+
+
 def get_location_at_frame(b_obj, frame):
+    location = get_animated_vector_at_frame(b_obj, "location", frame)
+    if location is not None:
+        return location
     frame_old = get_frame()
     set_frame(int(frame))
     location = get_location(b_obj)
@@ -8578,6 +8748,9 @@ def get_location_at_frame(b_obj, frame):
 
 
 def get_scale_at_frame(b_obj, frame):
+    scale = get_animated_vector_at_frame(b_obj, "scale", frame)
+    if scale is not None:
+        return scale
     frame_old = get_frame()
     set_frame(frame)
     scale = get_scale(b_obj)
@@ -8592,6 +8765,9 @@ def get_rotation(b_obj):
 
 
 def get_rotation_at_frame(b_obj, frame):
+    rotation = get_animated_vector_at_frame(b_obj, "rotation_euler", frame)
+    if rotation is not None:
+        return rotation
     obj = get_obj(b_obj)
     frame_old = get_frame()
     set_frame(frame)

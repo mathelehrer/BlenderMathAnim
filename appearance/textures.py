@@ -1946,6 +1946,272 @@ def thin_glass_material(name="ThinGlass", color=(0.97, 0.98, 1.0, 1), ior=1.25, 
     return mat
 
 
+def glass_panel_material(name="GlassPanel", tint=(0.55, 0.72, 1.0, 1), darken=0.25, glow=0.03, sheen=0.2,
+                         sheen_depth=0.9, glint=1.2, glint_width=0.45, glint_slope=0.7, glint_start=-50, blobs=None,
+                         blob_strength=0.3, alpha=1):
+    """
+    a pane of smoked glass for panels that float in front of a dark scene, in Cycles and EEVEE. Real glass has nothing
+    to show in front of black (and EEVEE does not refract), so the pane is faked: it lets ``darken`` of what lies
+    behind it through, so that whatever is drawn there sinks into the smoke, and it glows with a soft light of its
+    own, as if a coloured light shone through it from behind: a few blurred blobs of colour that drift slowly
+    (``blobs``), a faint ``glow`` in its ``tint``, a ``sheen`` towards its top edge (over the top ``sheen_depth``
+    units) and a glint, a bright diagonal band that sweeps across the pane when the value node labelled ``Glint`` is
+    animated.
+
+    The coordinates are the object's own, with the top edge of the pane on y = 0 and the pane below it, which is how
+    :class:`video_elliptic_curves_bitcoins.local_geometry_nodes_modifier.GlassPanelModifier` builds it. A blob is
+    ``(x, y, radius, (r, g, b), (amplitude, speed, phase))`` in these units; its centre circles with ``amplitude``
+    around (x, y) at ``speed`` turns per unit of the value node labelled ``Drift`` (keyframe it with the time to let
+    the light wander). ``Glint`` is the x at which the band crosses y = 0 (it leans by ``glint_slope``); park it far
+    outside the pane when no glint is to be seen (``glint_start``). The whole shader is mixed with a Transparent BSDF
+    by a node labelled ``AlphaFactor``, which ibpy's alpha functions find and keyframe.
+
+    :return: the material
+    """
+    if blobs is None:
+        blobs = [(-1.2, -0.5, 0.9, (0.1, 0.35, 1.0), (0.25, 0.05, 0.0)),
+                 (1.3, -2.2, 1.1, (0.55, 0.12, 0.85), (0.3, 0.04, 2.0)),
+                 (-0.4, -3.8, 1.0, (0.0, 0.6, 0.65), (0.3, 0.06, 4.0))]
+    mat = bpy.data.materials.new(name=name)
+    mat.use_nodes = True
+    nodes = mat.node_tree.nodes
+    links = mat.node_tree.links
+    for node in list(nodes):
+        if node.type != "OUTPUT_MATERIAL":
+            nodes.remove(node)
+    output = next(node for node in nodes if node.type == "OUTPUT_MATERIAL")
+    output.location = (1400, 0)
+
+    def math(operation, a, b=None, c=None, location=(0, 0), clamp=False):
+        node = nodes.new("ShaderNodeMath")
+        node.operation = operation
+        node.use_clamp = clamp
+        node.location = location
+        for socket, value in zip(node.inputs, (a, b, c)):
+            if value is None:
+                continue
+            if isinstance(value, (int, float)):
+                socket.default_value = value
+            else:
+                links.new(value, socket)
+        return node.outputs[0]
+
+    coordinates = nodes.new("ShaderNodeTexCoord")
+    coordinates.location = (-1600, 0)
+    xyz = nodes.new("ShaderNodeSeparateXYZ")
+    xyz.location = (-1400, 0)
+    links.new(coordinates.outputs["Object"], xyz.inputs["Vector"])
+    x, y = xyz.outputs["X"], xyz.outputs["Y"]
+
+    # sheen: 1 at the top edge, falling to 0 at sheen_depth below it, squared for a soft fall
+    top = math("MULTIPLY_ADD", y, 1 / sheen_depth, 1, location=(-1000, 300), clamp=True)
+    top = math("POWER", top, 2, location=(-800, 300))
+    # glint: a band of width glint_width around x - glint_slope y = Glint
+    glint_at = nodes.new("ShaderNodeValue")
+    glint_at.label = "Glint"
+    glint_at.name = "Glint"
+    glint_at.outputs[0].default_value = glint_start
+    glint_at.location = (-1200, 100)
+    across = math("MULTIPLY_ADD", y, -glint_slope, x, location=(-1000, 150))
+    across = math("ABSOLUTE", math("SUBTRACT", across, glint_at.outputs[0], location=(-850, 150)),
+                  location=(-700, 150))
+    band = math("MULTIPLY_ADD", across, -1 / glint_width, 1, location=(-550, 150), clamp=True)
+    band = math("POWER", band, 2, location=(-400, 150))
+    # the white light: glow + sheen top + glint band
+    white = math("MULTIPLY_ADD", band, glint, math("MULTIPLY_ADD", top, sheen, glow, location=(-400, 300)),
+                 location=(-200, 250))
+    tint_color = nodes.new("ShaderNodeRGB")
+    tint_color.outputs[0].default_value = list(tint)
+    tint_color.location = (-200, 450)
+    light = nodes.new("ShaderNodeVectorMath")
+    light.operation = "SCALE"
+    light.location = (0, 350)
+    links.new(tint_color.outputs[0], light.inputs[0])
+    links.new(white, light.inputs["Scale"])
+    light = light.outputs["Vector"]
+
+    # the coloured light behind the smoke: gaussian blobs that circle slowly
+    drift = nodes.new("ShaderNodeValue")
+    drift.label = "Drift"
+    drift.name = "Drift"
+    drift.outputs[0].default_value = 0
+    drift.location = (-1400, -400)
+    for k, (bx, by, radius, rgb, (amplitude, speed, phase)) in enumerate(blobs):
+        y0 = -400 - 300 * k
+        angle = math("MULTIPLY_ADD", drift.outputs[0], 2 * np.pi * speed, phase, location=(-1200, y0))
+        cx = math("MULTIPLY_ADD", math("COSINE", angle, location=(-1050, y0)), amplitude, bx, location=(-900, y0))
+        cy = math("MULTIPLY_ADD", math("SINE", angle, location=(-1050, y0 - 100)), amplitude, by,
+                  location=(-900, y0 - 100))
+        dx = math("SUBTRACT", x, cx, location=(-750, y0))
+        dy = math("SUBTRACT", y, cy, location=(-750, y0 - 100))
+        r2 = math("ADD", math("MULTIPLY", dx, dx, location=(-600, y0)), math("MULTIPLY", dy, dy, location=(-600, y0 - 100)),
+                  location=(-450, y0))
+        blob = math("MULTIPLY", math("EXPONENT", math("MULTIPLY", r2, -1 / radius ** 2, location=(-300, y0)),
+                                     location=(-150, y0)), blob_strength, location=(0, y0))
+        color = nodes.new("ShaderNodeRGB")
+        color.outputs[0].default_value = (*rgb, 1)
+        color.location = (0, y0 - 150)
+        colored = nodes.new("ShaderNodeVectorMath")
+        colored.operation = "SCALE"
+        colored.location = (150, y0)
+        links.new(color.outputs[0], colored.inputs[0])
+        links.new(blob, colored.inputs["Scale"])
+        add = nodes.new("ShaderNodeVectorMath")
+        add.operation = "ADD"
+        add.location = (300, y0)
+        links.new(light, add.inputs[0])
+        links.new(colored.outputs["Vector"], add.inputs[1])
+        light = add.outputs["Vector"]
+
+    emission = nodes.new("ShaderNodeEmission")
+    emission.location = (700, -100)
+    links.new(light, emission.inputs["Color"])
+    emission.inputs["Strength"].default_value = 1
+    smoke = nodes.new("ShaderNodeBsdfTransparent")
+    smoke.inputs["Color"].default_value = [darken, darken, darken, 1]
+    smoke.location = (700, 100)
+    pane = nodes.new("ShaderNodeAddShader")
+    pane.label = "Glass"
+    pane.location = (900, 0)
+    links.new(smoke.outputs["BSDF"], pane.inputs[0])
+    links.new(emission.outputs["Emission"], pane.inputs[1])
+
+    clear = nodes.new("ShaderNodeBsdfTransparent")
+    clear.location = (900, 200)
+    fade = nodes.new("ShaderNodeMixShader")
+    fade.label = "AlphaFactor"
+    fade.inputs["Fac"].default_value = alpha
+    fade.location = (1100, 0)
+    links.new(clear.outputs["BSDF"], fade.inputs[1])
+    links.new(pane.outputs["Shader"], fade.inputs[2])
+    links.new(fade.outputs["Shader"], output.inputs["Surface"])
+    if hasattr(mat, "surface_render_method"):
+        mat.surface_render_method = "BLENDED"
+    return mat
+
+
+def glow_backdrop_material(name="GlowBackdrop", blobs=None, strength=1.0, edge=0.14, alpha=1):
+    """
+    soft coloured light behind a pane of glass: a few blurred blobs of light that drift slowly, on a transparent
+    ground, fading out towards the edges of the rectangle. On a black background a pane of glass has nothing to show;
+    with this behind it (and a little beyond its rim) it reads as glass, the way frosted panels are shown in front of
+    a colourful blur.
+
+    The rectangle is the unit square hanging from the object's origin, x from -1/2 to 1/2 and y from -1 to 0 (scale
+    the object to the size of the pane); a blob is ``(u, v, radius, (r, g, b), (amplitude, speed, phase))`` in the
+    coordinates u = x + 1/2, v = -y of that square. Its centre circles with ``amplitude`` around (u, v) at ``speed``
+    turns per unit of the value node labelled ``Drift``: keyframe ``Drift`` with the time to let the light wander.
+    The node labelled ``AlphaFactor`` fades the whole backdrop (ibpy's alpha functions find it).
+
+    :param strength: emission strength at the centre of a blob
+    :param edge: width of the fade at the edges, as a fraction of the side
+    :return: the material
+    """
+    if blobs is None:
+        blobs = [(0.25, 0.2, 0.42, (0.12, 0.32, 1.0), (0.08, 0.05, 0.0)),
+                 (0.8, 0.45, 0.38, (0.0, 0.8, 0.75), (0.1, 0.04, 2.1)),
+                 (0.35, 0.8, 0.45, (0.65, 0.15, 0.85), (0.07, 0.06, 4.0))]
+    mat = bpy.data.materials.new(name=name)
+    mat.use_nodes = True
+    nodes = mat.node_tree.nodes
+    links = mat.node_tree.links
+    for node in list(nodes):
+        if node.type != "OUTPUT_MATERIAL":
+            nodes.remove(node)
+    output = next(node for node in nodes if node.type == "OUTPUT_MATERIAL")
+    output.location = (1200, 0)
+
+    def math(operation, a, b=None, c=None, location=(0, 0), clamp=False):
+        node = nodes.new("ShaderNodeMath")
+        node.operation = operation
+        node.use_clamp = clamp
+        node.location = location
+        for socket, value in zip(node.inputs, (a, b, c)):
+            if value is None:
+                continue
+            if isinstance(value, (int, float)):
+                socket.default_value = value
+            else:
+                links.new(value, socket)
+        return node.outputs[0]
+
+    coordinates = nodes.new("ShaderNodeTexCoord")
+    coordinates.location = (-1600, 0)
+    xyz = nodes.new("ShaderNodeSeparateXYZ")
+    xyz.location = (-1400, 0)
+    links.new(coordinates.outputs["Object"], xyz.inputs["Vector"])
+    u = math("ADD", xyz.outputs["X"], 0.5, location=(-1200, 100))
+    v = math("MULTIPLY", xyz.outputs["Y"], -1, location=(-1200, -100))
+    drift = nodes.new("ShaderNodeValue")
+    drift.label = "Drift"
+    drift.name = "Drift"
+    drift.outputs[0].default_value = 0
+    drift.location = (-1400, -400)
+
+    # the fade at the edges: a smoothstep from each of the four sides
+    fade = None
+    for k, side in enumerate((u, math("SUBTRACT", 1, u, location=(-1000, 300)),
+                              v, math("SUBTRACT", 1, v, location=(-1000, -300)))):
+        ramp = math("MULTIPLY", side, 1 / edge, location=(-800, 300 - 150 * k), clamp=True)
+        ramp = math("MULTIPLY", math("MULTIPLY", ramp, ramp, location=(-650, 300 - 150 * k)),
+                    math("MULTIPLY_ADD", ramp, -2, 3, location=(-650, 250 - 150 * k)), location=(-500, 300 - 150 * k))
+        fade = ramp if fade is None else math("MULTIPLY", fade, ramp, location=(-350, 300 - 150 * k))
+
+    color_sum = None
+    for k, (bu, bv, radius, rgb, (amplitude, speed, phase)) in enumerate(blobs):
+        y0 = -600 - 300 * k
+        angle = math("MULTIPLY_ADD", drift.outputs[0], 2 * np.pi * speed, phase, location=(-1200, y0))
+        cu = math("MULTIPLY_ADD", math("COSINE", angle, location=(-1050, y0)), amplitude, bu, location=(-900, y0))
+        cv = math("MULTIPLY_ADD", math("SINE", angle, location=(-1050, y0 - 100)), amplitude, bv,
+                  location=(-900, y0 - 100))
+        du = math("SUBTRACT", u, cu, location=(-750, y0))
+        dv = math("SUBTRACT", v, cv, location=(-750, y0 - 100))
+        r2 = math("ADD", math("MULTIPLY", du, du, location=(-600, y0)), math("MULTIPLY", dv, dv, location=(-600, y0 - 100)),
+                  location=(-450, y0))
+        # a gaussian of the given radius
+        glow = math("EXPONENT", math("MULTIPLY", r2, -1 / radius ** 2, location=(-300, y0)), location=(-150, y0))
+        tint = nodes.new("ShaderNodeRGB")
+        tint.outputs[0].default_value = (*rgb, 1)
+        tint.location = (0, y0)
+        colored = nodes.new("ShaderNodeVectorMath")
+        colored.operation = "SCALE"
+        colored.location = (150, y0)
+        links.new(tint.outputs[0], colored.inputs[0])
+        links.new(glow, colored.inputs["Scale"])
+        if color_sum is None:
+            color_sum = colored.outputs["Vector"]
+        else:
+            add = nodes.new("ShaderNodeVectorMath")
+            add.operation = "ADD"
+            add.location = (300, y0)
+            links.new(color_sum, add.inputs[0])
+            links.new(colored.outputs["Vector"], add.inputs[1])
+            color_sum = add.outputs["Vector"]
+
+    emission = nodes.new("ShaderNodeEmission")
+    emission.location = (700, -100)
+    links.new(color_sum, emission.inputs["Color"])
+    links.new(math("MULTIPLY", fade, strength, location=(500, 100)), emission.inputs["Strength"])
+    ground = nodes.new("ShaderNodeBsdfTransparent")
+    ground.location = (700, 100)
+    light = nodes.new("ShaderNodeAddShader")
+    light.location = (850, 0)
+    links.new(ground.outputs["BSDF"], light.inputs[0])
+    links.new(emission.outputs["Emission"], light.inputs[1])
+    clear = nodes.new("ShaderNodeBsdfTransparent")
+    clear.location = (850, 200)
+    alpha_mix = nodes.new("ShaderNodeMixShader")
+    alpha_mix.label = "AlphaFactor"
+    alpha_mix.inputs["Fac"].default_value = alpha
+    alpha_mix.location = (1000, 0)
+    links.new(clear.outputs["BSDF"], alpha_mix.inputs[1])
+    links.new(light.outputs["Shader"], alpha_mix.inputs[2])
+    links.new(alpha_mix.outputs["Shader"], output.inputs["Surface"])
+    if hasattr(mat, "surface_render_method"):
+        mat.surface_render_method = "BLENDED"
+    return mat
+
+
 def gradient_from_attribute(name="AngleDisplacement", **kwargs):
     """
     create an angle size dependent color
@@ -5934,6 +6200,24 @@ def plain_material(name="plain", color=(0.02, 0.02, 0.025, 1), roughness=1.0, sp
     return material
 
 
+def attribute_color_material(attribute="color", emission=1.0, roughness=0.6, name="AttributeColor"):
+    """A material that takes its colour, and the colour of its glow, from a colour attribute of the mesh, so that one
+    mesh can have many colours::
+
+        ibpy.add_attribute(tiles, name="color", attribute=flat_rgba, type="FLOAT_COLOR", domain="FACE")
+    """
+    material = plain_material(name=name, roughness=roughness)
+    nodes, links = material.node_tree.nodes, material.node_tree.links
+    bsdf = nodes['Principled BSDF']
+    color = nodes.new(type='ShaderNodeAttribute')
+    color.attribute_type, color.attribute_name = 'GEOMETRY', attribute
+    color.location = (bsdf.location.x - 250, bsdf.location.y)
+    links.new(color.outputs['Color'], bsdf.inputs['Base Color'])
+    links.new(color.outputs['Color'], bsdf.inputs['Emission Color'])
+    bsdf.inputs['Emission Strength'].default_value = emission
+    return material
+
+
 def pattern_coordinates(nodes, coordinate_attribute):
     """The vector a procedural pattern is evaluated at: a stored attribute, or the object coordinates.
 
@@ -7732,7 +8016,7 @@ def hat_tile_fractal(**kwargs):
 
 def snake_scales_material(back=(0.03, 0.30, 0.10, 1), diamonds=(0.95, 0.62, 0.08, 1), belly=(0.80, 0.72, 0.42, 1),
                           mouth=(0.55, 0.03, 0.06, 1), scale_size=0.16, diamond_spacing=1.1, displacement=0.01,
-                          name="SnakeScales", **kwargs):
+                          bump=0.02, name="SnakeScales", **kwargs):
     r"""Snake skin for the tube of :class:`video_elliptic_curves_bitcoins.local_geometry_nodes_modifier.SnakeCurveModifier`.
 
     Reads two geometry attributes: ``along`` (arc length along the body) and ``angle`` (around it, 0 on the
@@ -7745,6 +8029,8 @@ def snake_scales_material(back=(0.03, 0.30, 0.10, 1), diamonds=(0.95, 0.62, 0.08
     :param mouth: rgba colour of the inside of the tube (its back faces), seen where the jaws open.
     :param scale_size: size of one scale in body units.
     :param displacement: height difference between a scale and the groove around it, in body units.
+    :param bump: the same height for the shading only (the distance of the bump node): larger, the grooves catch
+        more shadow without moving the skin.
     :param kwargs: passed to ``customize_material``; ``emission`` makes the snake glow by its own colour.
     """
     mat = bpy.data.materials.new(name=name)
@@ -7827,9 +8113,10 @@ def snake_scales_material(back=(0.03, 0.30, 0.10, 1), diamonds=(0.95, 0.62, 0.08
         links.new(shade, shade_rgb.inputs[k])
     links.new(shade_rgb.outputs[0], colour.inputs[7])
 
+    bump_distance = bump
     bump = node("ShaderNodeBump", -2, -4)
     bump.inputs["Strength"].default_value = 0.6
-    bump.inputs["Distance"].default_value = 0.02
+    bump.inputs["Distance"].default_value = bump_distance
     height = node("NodeReroute", -2.9, -4.5)
     links.new(groove.outputs[0], height.inputs[0])
     links.new(height.outputs[0], bump.inputs["Height"])

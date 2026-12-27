@@ -171,7 +171,7 @@ def cancel_letters(groups, begin_time=0, transition_time=DEFAULT_ANIMATION_TIME,
 
 def highlight_letters(text, indices, color='important', emission=3,
                       begin_time=0, transition_time=DEFAULT_ANIMATION_TIME,
-                      restore=True,**kwargs):
+                      restore=True, rest_emission=0, **kwargs):
     """Flash a group of letters: tint + emission pulse, then settle back.
 
     :param begin_time:
@@ -182,6 +182,8 @@ def highlight_letters(text, indices, color='important', emission=3,
     :param emission: peak emission strength of the pulse (0 to skip)
     :param restore: return the letters to their original colors during the
         last third of the transition
+    :param rest_emission: emission strength to which the letters settle back; in a scene without lamps, where the
+        letters are only seen by their own glow, that of the text
     :return: begin_time + 2*transition_time/3 + flash_time
     """
     flash_time = get_from_kwargs(kwargs,"flash_time",transition_time / 3)
@@ -193,7 +195,7 @@ def highlight_letters(text, indices, color='important', emission=3,
             letter = text.letters[index]
             ibpy.change_emission_to(letter, emission, begin_time=begin_time,
                                     transition_time=transition_time/3)
-            ibpy.change_emission_to(letter, 0, begin_time=begin_time + transition_time/3 + flash_time,
+            ibpy.change_emission_to(letter, rest_emission, begin_time=begin_time + transition_time/3 + flash_time,
                                     transition_time=transition_time/3)
     if restore:
         for index in indices:
