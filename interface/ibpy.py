@@ -7084,6 +7084,88 @@ def import_curve(path):
     bpy.ops.import_curve.svg(filepath=path)
 
 
+def svg_to_mesh(path, size=1.0, name="Icon", collection=None):
+    """Import the filled shapes of an SVG file as one flat mesh object in the x-y plane.
+
+    The mesh is centred on its bounding box and its longer side has the length ``size``, whatever the units of the
+    file are. The object is linked to ``collection`` (a collection or its name), or to the scene collection.
+
+    Example, a collection of icons that geometry nodes can instance (Collection Info sorts by name)::
+
+        icons = ibpy.make_new_collection("Icons", hide_render=True, hide_viewport=True)
+        for k, icon in enumerate(("key", "lock")):
+            ibpy.svg_to_mesh(icon + ".svg", name="%03d_%s" % (k, icon), collection=icons)
+    """
+    old_objects = {o.name for o in bpy.data.objects}
+    old_collections = {c.name for c in bpy.data.collections}
+    import_curve(path)
+    curves = [o for o in bpy.data.objects if o.name not in old_objects]
+    bpy.context.view_layer.update()
+    depsgraph = bpy.context.evaluated_depsgraph_get()
+    vertices, faces = [], []
+    for curve in curves:
+        evaluated = curve.evaluated_get(depsgraph)
+        mesh = evaluated.to_mesh()
+        offset = len(vertices)
+        vertices += [curve.matrix_world @ v.co for v in mesh.vertices]
+        faces += [[offset + i for i in polygon.vertices] for polygon in mesh.polygons]
+        evaluated.to_mesh_clear()
+    for curve in curves:
+        data = curve.data
+        bpy.data.objects.remove(curve)
+        bpy.data.curves.remove(data)
+    for imported in [c for c in bpy.data.collections if c.name not in old_collections]:
+        bpy.data.collections.remove(imported)
+    low = [min(v[i] for v in vertices) for i in range(2)]
+    high = [max(v[i] for v in vertices) for i in range(2)]
+    scale = size / max(high[0] - low[0], high[1] - low[1])
+    mesh = bpy.data.meshes.new(name)
+    mesh.from_pydata([[scale * (v[i] - 0.5 * (low[i] + high[i])) for i in range(2)] + [0] for v in vertices], [], faces)
+    mesh.update()
+    icon = bpy.data.objects.new(name, mesh)
+    if isinstance(collection, str):
+        collection = bpy.data.collections[collection]
+    (collection or bpy.context.scene.collection).objects.link(icon)
+    return icon
+
+
+def picture_disc(picture, size=1.0, edge=0.0, edge_material=None, segments=96, name="Picture", collection=None):
+    """A flat disc in the x-y plane that shows the inscribed circle of a square picture.
+
+    ``picture`` is a material that looks the picture up by the UV map "UVMap". The disc has the diameter ``size``; with
+    ``edge`` its outer part of this width has the ``edge_material``. The object is linked to ``collection`` (a
+    collection or its name), or to the scene collection.
+
+    Example, pictures that geometry nodes can instance (Collection Info sorts by name)::
+
+        flags = ibpy.make_new_collection("Flags", hide_render=True, hide_viewport=True)
+        flag = make_image_material(src="flag_001.png", coordinate_attribute="UVMap", emission=0.75, lit=False)
+        ibpy.picture_disc(flag, name="001", collection=flags)
+    """
+    circle = [(np.cos(2 * np.pi * k / segments), np.sin(2 * np.pi * k / segments), 0) for k in range(segments)]
+    inside = 0.5 * size - edge
+    vertices, faces = [(inside * x, inside * y, 0) for x, y, _ in circle], [list(range(segments))]
+    if edge:
+        vertices += [(0.5 * size * x, 0.5 * size * y, 0) for x, y, _ in circle]
+        faces += [[k, segments + k, segments + (k + 1) % segments, (k + 1) % segments] for k in range(segments)]
+    mesh = bpy.data.meshes.new(name)
+    mesh.from_pydata(vertices, [], faces)
+    coordinates = mesh.uv_layers.new(name="UVMap").data
+    for loop in mesh.loops:
+        x, y, _ = vertices[loop.vertex_index]
+        coordinates[loop.index].uv = (0.5 + 0.5 * x / inside, 0.5 + 0.5 * y / inside)
+    for material in (picture, edge_material):
+        if material is not None:
+            mesh.materials.append(material)
+    for polygon in mesh.polygons:
+        polygon.material_index = 0 if polygon.index == 0 else 1
+    disc = bpy.data.objects.new(name, mesh)
+    if isinstance(collection, str):
+        collection = bpy.data.collections[collection]
+    (collection or bpy.context.scene.collection).objects.link(disc)
+    return disc
+
+
 def merge_splines(b_objects):
     bob0 = None
     obj0 = None

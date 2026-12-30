@@ -1236,6 +1236,15 @@ def make_colorful_bezier_curve(bob, hue_functions, emission_strength=0.3, scale=
 
 
 def make_image_material(src=None, **kwargs):
+    """The picture ``src`` from ``media/raster`` as a material.
+
+    With ``lit=False`` it is a screen: only its own emission is seen, no light and no reflection of the scene. Keep
+    ``emission`` below the threshold of the glow then, for example 0.75 for a threshold of 0.8.
+
+    ``coordinate_attribute`` is the name of a stored attribute (a UV map, for example) that is used instead of
+    ``coordinates``. Instances in a geometry-node tree need it: joined with other meshes, they lose their UV map as the
+    active one, but not as an attribute.
+    """
     name = get_from_kwargs(kwargs, "name", "image_" + src)
     color = bpy.data.materials.new(name=name)
     color.use_nodes = True
@@ -1293,10 +1302,17 @@ def make_image_material(src=None, **kwargs):
         links.new(img.outputs['Alpha'], alpha_factor.inputs[1])
     links.new(alpha_factor.outputs[0], bsdf.inputs['Alpha'])
     links.new(map.outputs['Vector'], img.inputs['Vector'])
-    links.new(coords.outputs[coordinates], map.inputs['Vector'])
+    coordinate_attribute = get_from_kwargs(kwargs, 'coordinate_attribute', None)
+    links.new(pattern_coordinates(nodes, coordinate_attribute) if coordinate_attribute else coords.outputs[coordinates],
+              map.inputs['Vector'])
 
     emission = get_from_kwargs(kwargs, 'emission', 0)
     bsdf.inputs['Emission Strength'].default_value = emission
+    if not get_from_kwargs(kwargs, 'lit', True):
+        for link in list(bsdf.inputs['Base Color'].links):
+            links.remove(link)
+        bsdf.inputs['Base Color'].default_value = (0, 0, 0, 1)
+        bsdf.inputs['Specular IOR Level'].default_value = 0
 
     displacement = get_from_kwargs(kwargs, 'displacement', None)
     if displacement == 'color':
